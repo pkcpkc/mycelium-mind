@@ -202,10 +202,10 @@ hooks:
     const failing = path.join(vault, 'fail.sh');
     const hanging = path.join(vault, 'hang.sh');
     fs.writeFileSync(failing, '#!/bin/sh\necho boom >&2\nexit 3\n', { mode: 0o755 });
-    fs.writeFileSync(hanging, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    fs.writeFileSync(hanging, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
     writeConfig(vault, `
 hooks:
-  timeout_ms: 300
+  timeout_ms: 1500
   endpoints:
     - name: fail
       script: "./fail.sh"
