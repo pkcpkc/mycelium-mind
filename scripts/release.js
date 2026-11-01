@@ -153,9 +153,18 @@ interactive('npm', ['test']);
 step('Building');
 interactive('npm', ['run', 'build']);
 
+const onNpm = () => tryRun('npm', ['view', `${pkg.name}@${version}`, 'version', '--prefer-online']) === version;
+const tagOnOrigin = () => tryRun('git', ['ls-remote', '--exit-code', '--tags', 'origin', tag]) !== null;
+const ghRelease = () => tryRun('gh', ['release', 'view', tag]) !== null;
+
 if (dryRun) {
   step('Packing (dry run)');
-  interactive('npm', ['publish', '--dry-run', '--access', 'public']);
+  interactive('npm', ['pack', '--dry-run']);
+  step('Plan');
+  if (!publishOnly) console.log(`  bump + changelog + commit + tag ${tag}`);
+  console.log(`  push ${BRANCH}${tagOnOrigin() ? '' : ` + ${tag}`}`);
+  console.log(`  npm publish:    ${onNpm() ? 'skip (already published)' : 'yes'}`);
+  console.log(`  GitHub release: ${ghRelease() ? 'skip (already exists)' : 'yes'}`);
   console.log('\n✔ Dry run complete — nothing was changed');
   process.exit(0);
 }
@@ -181,7 +190,7 @@ if (!publishOnly) {
 
 step('Pushing to origin');
 run('git', ['push', 'origin', BRANCH]);
-if (tryRun('git', ['ls-remote', '--exit-code', '--tags', 'origin', tag])) {
+if (tagOnOrigin()) {
   console.log(`  ${tag} already on origin`);
 } else {
   run('git', ['push', 'origin', tag]);
@@ -190,7 +199,7 @@ if (tryRun('git', ['ls-remote', '--exit-code', '--tags', 'origin', tag])) {
 // --- npm -------------------------------------------------------------------
 
 step('Publishing to npm');
-if (tryRun('npm', ['view', `${pkg.name}@${version}`, 'version', '--prefer-online']) === version) {
+if (onNpm()) {
   console.log(`  ${pkg.name}@${version} already published — skipping`);
 } else {
   ensureNpmLogin();
@@ -201,7 +210,7 @@ if (tryRun('npm', ['view', `${pkg.name}@${version}`, 'version', '--prefer-online
 // --- GitHub release -------------------------------------------------------
 
 step('Creating GitHub release');
-if (tryRun('gh', ['release', 'view', tag])) {
+if (ghRelease()) {
   console.log(`  ${tag} release already exists — skipping`);
 } else {
   const notesFile = `.release-notes-${version}.md`;
