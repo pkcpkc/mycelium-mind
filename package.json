@@ -8,7 +8,8 @@
     "build",
     "assets",
     "scripts",
-    "requirements.txt"
+    "requirements.txt",
+    "!scripts/release.js"
   ],
   "bin": {
     "mycelium-mind": "build/cli.js",
@@ -21,7 +22,8 @@
     "setup": "node scripts/setup.js",
     "postinstall": "node scripts/setup.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "release": "node scripts/release.js"
   },
   "dependencies": {
     "chokidar": "^4.0.3",
