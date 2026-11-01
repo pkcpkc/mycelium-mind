@@ -58,20 +58,17 @@ Vaults/<WikiName>/
 
 ## ⚙️ Environment and Runtime Manager
 
-We utilize [mise](https://mise.jdx.dev/) to ensure pinned, reproducible Node.js and Python environments across environments:
-
-- **Node.js**: `25.9.0`
-- **Python**: `3.11.15` (bound to an isolated `.venv/` virtual environment).
+- **Node.js**: `>=22.12.0` (declared in `engines` in `package.json`).
+- **Python**: `3.11` (pinned in `.python-version`, bound to an isolated `.venv/` virtual environment).
   - Python dependencies are declared in `requirements.txt` and automatically installed into `.venv` during `npm install` via a `postinstall` script (`scripts/setup.js`).
   - You can manually re-trigger Python environment creation and installation via `npm run setup`.
 
-Runtimes should be executed using the mise prefix to align context maps:
 ```bash
 # Run the local cli binary
-mise exec -- npm run cli <command>
+npm run cli <command>
 
 # Run python pipelines
-mise exec -- python script.py
+.venv/bin/python script.py
 ```
 
 ---
@@ -84,7 +81,7 @@ The test suite runs on [Vitest](https://vitest.dev/) to mock and validate compil
 
 ```bash
 # Run Vitest test suite
-mise exec -- npm run test
+npm run test
 ```
 
 ---

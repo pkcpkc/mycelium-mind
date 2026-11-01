@@ -315,7 +315,6 @@ Add the following configuration blocks to your MCP client (e.g. `claude_desktop_
   }
 }
 ```
-*(Note: If you run with `mise`, you can set the command to `"mise"` and prepend `["exec", "--", "mm", ...]` to the arguments list).*
 
 ##### 2. For SSE Transport (Connecting to a Persistent Server)
 First start the server via `mm rag` in the terminal, then configure the client:

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `npm run release` (`scripts/release.js`): one command that bumps the version, dates the changelog, tags, pushes, publishes to npm (running `npm login` interactively if needed) and creates the GitHub release. Supports `--dry-run` and `--publish-only` to resume.
+
+### Changed
+- **No more `mise`**: `.mise.toml` is removed. Node.js `>=22.12.0` is declared in `engines`, and Python `3.11` is pinned in `.python-version` (picked up by `uv venv` when `scripts/setup.js` creates `.venv`).
+
+### Fixed
+- Flaky hook test: the failing-script case could hit the 300 ms timeout under parallel test load.
+
 ## [0.6.0] - 2026-11-01
 
 ### Added

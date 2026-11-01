@@ -292,8 +292,7 @@ Clone the repository and install the dependencies:
 git clone https://github.com/pkcpkc/mycelium-mind.git
 cd mycelium-mind
 
-# Install Node & Python runtimes via mise
-mise install
+# Requires Node.js >= 22.12 and Python 3.11 (uv recommended: https://docs.astral.sh/uv/)
 
 # Install project dependencies (automatically installs Node and Python environment/requirements)
 npm install

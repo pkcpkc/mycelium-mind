@@ -188,7 +188,7 @@ export async function ragWiki(wikiPath: string, flags: RagFlags): Promise<void> 
     console.error('Failed to start knowledge-rag MCP server:', err.message);
     if (err.code === 'ENOENT') {
       console.error('\nEnsure knowledge-rag is installed in your python environment:');
-      console.error('  mise exec -- uv pip install knowledge-rag\n');
+      console.error('  uv pip install knowledge-rag   (or: .venv/bin/pip install knowledge-rag)\n');
     }
     process.exit(1);
   });

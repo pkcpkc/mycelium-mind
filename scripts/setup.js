@@ -41,10 +41,8 @@ if (!fs.existsSync(venvPath)) {
 console.log('Installing dependencies from requirements.txt...');
 let installed = false;
 
-// Try uv pip install via mise, then uv globally, then fall back to standard pip
-if (run('mise exec -- uv pip install -r requirements.txt')) {
-  installed = true;
-} else if (run('uv pip install -r requirements.txt')) {
+// Try uv pip install, then fall back to standard pip
+if (run('uv pip install -r requirements.txt')) {
   installed = true;
 } else {
   const pipPath = process.platform === 'win32'

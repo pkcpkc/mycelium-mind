@@ -3,6 +3,9 @@
   "version": "0.6.0",
   "description": "Fully offline, schema-driven multi-vault wiki compiler for Obsidian and MkDocs, powered by local LLMs via an OpenAI-compatible API. Includes watch mode, event hooks, and Open Notebook sync.",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "main": "./build/cli.js",
   "files": [
     "build",
