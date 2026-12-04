@@ -2,7 +2,9 @@
 type: "Overview"
 title: "$TITLE_CAPITALIZED Relation Cloud"
 description: "Interactive graph linking $FOLDER_NAME cards sharing common tags."
-timestamp: "$TIMESTAMP"
+generated:
+  by: "$GENERATED_BY"
+  at: "$TIMESTAMP"
 hide:
   - navigation
   - toc

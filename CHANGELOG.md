@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `npm run release` (`scripts/release.js`): one command that bumps the version, dates the changelog, tags, pushes, publishes to npm (running `npm login` interactively if needed) and creates the GitHub release. Supports `--dry-run` and `--publish-only` to resume.
 
 ### Changed
+- **BREAKING: Open Knowledge Format v0.3.** The compiled `wiki/` folder now targets [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format):
+  - The bundle-root `wiki/index.md` declares `okf_version: "0.3"`, `title` and `description` instead of `type: Overview` and `timestamp`. Other keys you add there (e.g. `license`) are kept on rebuild.
+  - Folder `index.md` files have no frontmatter, and list entries as Markdown links (`* [Title](My%20Page.md) - description`) instead of wikilinks.
+  - Resolvable `[[wikilinks]]` in entity cards, summaries and overviews are converted to relative, percent-encoded Markdown links after each `overviews` run (also run by `sync` and `resync`). Wikilinks to pages that don't exist yet are left for a later run. Code blocks, inline code, embeds and frontmatter are never touched.
+  - The engine now finalizes entity card frontmatter: `generated` is stamped as `{ by: mycelium-mind/<model>, at }`, `sources` lists the summaries the card was compiled from (merged with earlier ones), a missing `type`/`title` is filled in, and a `status` outside `draft | stable | deprecated` is dropped (absent means `stable`). Unknown keys are kept.
+  - Summary `generated.by` changes from `agentic/<model>` to `mycelium-mind/<model>`.
+  - Overview pages and relation clouds record `generated: { by: process:mycelium-mind/<name>, at }` instead of `timestamp`.
+  - When a bare wikilink name matches several pages (e.g. a summary and a person card both called `Andrej Karpathy`), a page in the same folder wins (never the page itself), then the entity card under `collections/`. Qualify the target (`[[summaries/Andrej Karpathy|…]]`) to link elsewhere.
+  - Overview scripts: `getCollection()`, `getSummaries()` and `getPagesByTag()` results now include `filePath` (bundle-relative). The bundled `timeline.js` uses it so its source links point at the summary rather than a same-named entity card.
+  - Collection prompts in `library/` tell the model to keep existing Markdown links and leave `generated`/`sources` to the compiler. Re-copy them into existing vaults to pick this up.
+  - `mm publish` resolves Markdown links without a leading `/` relative to the containing file (OKF v0.3 §6.2), falling back to the bundle root for older pages, and decodes percent-encoded paths. Heading anchors (`#Early Life`) are converted to the ids MkDocs generates (`#early-life`), so links to sections now land on them.
 - **No more `mise`**: `.mise.toml` is removed. Node.js `>=22.12.0` is declared in `engines`, and Python `3.11` is pinned in `.python-version` (picked up by `uv venv` when `scripts/setup.js` creates `.venv`).
 
 ### Removed

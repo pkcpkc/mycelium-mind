@@ -25,7 +25,7 @@ $SUMMARY_CONTENT
 Ensure your output matches this exact structure.
 
 ---
-[YAML frontmatter matching the Schema Specification above. Ensure type is "Concept", title is "$VALUE", status is "stable", generated is { by: "agentic-compiler", at: "$TIMESTAMP" }, and other fields match the schema.]
+[YAML frontmatter matching the Schema Specification above. Ensure type is "Concept", title is "$VALUE", status is "stable", and other fields match the schema. Keep any existing `sources` entries; `generated` and `sources` are finalized by the compiler.]
 ---
 # $VALUE
 
@@ -35,7 +35,7 @@ Ensure your output matches this exact structure.
 Merge the new definitions, key details, and related concepts from the summary context into the existing concept content for `$VALUE`.
 - If the existing concept content is empty, generate a new Concept page from scratch matching the Target Output Format template exactly.
 - If the existing concept page already exists, merge the new details, definitions, and relationships into the existing document. Do NOT overwrite existing definitions; append and synthesize new information.
-- All internal links must be simple Obsidian wikilinks (e.g. `[[Deep Learning]]`).
+- New internal links must be simple wikilinks (e.g. `[[Deep Learning]]`); the compiler converts them into standard Markdown links once the target page exists. Keep existing Markdown links (e.g. `[Deep Learning](../concepts/Deep%20Learning.md)`) exactly as they are.
   - **Internal Link Normalization Rules (CRITICAL to avoid duplicates):**
     When linking to other concepts, persons, or entities, format the link text using strict normalization:
     - **Case Normalization:** Always use Title Case (e.g., `[[Sovereign Debt]]`, not `[[sovereign debt]]`).

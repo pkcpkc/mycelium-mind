@@ -1,3 +1,4 @@
+import YAML from 'yaml';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -162,6 +163,13 @@ Pioneering AI engineer.
     const recreatedContent = fs.readFileSync(summaryFile, 'utf8');
     expect(recreatedContent).toContain('title: "Andrej Karpathy Edited"');
     expect(recreatedContent).toContain('Pioneering AI engineer (edited).');
+
+    // 4. OKF v0.3: the entity card recompiled from the override records the edited summary as a source
+    const personFile = path.join(wikiPath, 'wiki', 'collections', 'persons', 'Andrej Karpathy.md');
+    const personFm = YAML.parse(fs.readFileSync(personFile, 'utf8').split('---')[1]);
+    expect(personFm.sources).toEqual([{ resource: '/summaries/Andrej Karpathy.md', title: 'Andrej Karpathy' }]);
+    expect(personFm.generated.by).toMatch(/^mycelium-mind\//);
+    expect(personFm.generated.at).not.toBe('2026-06-24T10:38:00Z');
   });
 
   it('should not overwrite a file edited again while the LLM was re-creating it', async () => {

@@ -7,6 +7,7 @@ import matter from 'gray-matter';
 import YAML from 'yaml';
 import { config } from './config.js';
 import { gitCommit, trackEngineWrite } from './git.js';
+import { OKF_VERSION, encodeLinkPath, okfTimestamp, processActor } from '../core/okf.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,6 +141,8 @@ export async function readFrontmatter(filePath: string): Promise<any> {
 
 /**
  * Rebuilds the folder-level index.md file for a wiki directory.
+ * Per OKF v0.3 §8, subdirectory indexes carry no frontmatter and list entries as
+ * `* [Title](relative-url) - description`.
  */
 export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: string, header: string): Promise<void> {
   const dirPath = path.join(wikiDir, relativeFolderPath);
@@ -169,11 +172,7 @@ export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: st
   const indexPath = path.join(dirPath, 'index.md');
   if (items.length === 0) {
     if (fs.existsSync(indexPath)) {
-      fs.writeFileSync(
-        indexPath,
-        `---\ntitle: "${header} Index"\n---\n# ${header} Index\n\nNo items available.\n`,
-        'utf8'
-      );
+      fs.writeFileSync(indexPath, `# ${header} Index\n\nNo items available.\n`, 'utf8');
       trackEngineWrite(indexPath);
     }
     return;
@@ -203,13 +202,12 @@ export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: st
     // Generate and write relation clouds
     const cloudPath = path.join(dirPath, `${folderName}-cloud.md`);
     const cloudFullscreenPath = path.join(dirPath, `${folderName}-cloud-fullscreen.md`);
-    const timestampStr = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-    
     const templatePath = path.join(__dirname, 'collection-cloud-template.md');
     const cloudContent = fs.readFileSync(templatePath, 'utf8')
       .replace(/\$TITLE_CAPITALIZED/g, titleCapitalized)
       .replace(/\$FOLDER_NAME/g, folderName)
-      .replace(/\$TIMESTAMP/g, timestampStr);
+      .replace(/\$GENERATED_BY/g, processActor('collection-cloud'))
+      .replace(/\$TIMESTAMP/g, okfTimestamp());
     fs.writeFileSync(cloudPath, cloudContent, 'utf8');
     trackEngineWrite(cloudPath);
     gitCommit(cloudPath, `Updated ${folderName}-cloud overview page`);
@@ -225,18 +223,13 @@ export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: st
     }
   }
 
-  const lines = [
-    `---`,
-    `title: "${header} Index"`,
-    `---`,
-    `# ${header} Index\n`,
-  ];
+  const lines = [`# ${header} Index\n`];
   if (isCollection) {
-    lines.push(`[[${folderName}-cloud|${titleCapitalized} Relation Cloud ↗]]\n`);
+    lines.push(`[${titleCapitalized} Relation Cloud ↗](${encodeLinkPath(`${folderName}-cloud.md`)})\n`);
   }
   lines.push(`## List of Items\n`);
   for (const [nameNoExt, title, desc] of items) {
-    const linkPart = title === nameNoExt ? `[[${nameNoExt}]]` : `[[${nameNoExt}|${title}]]`;
+    const linkPart = `[${title}](${encodeLinkPath(`${nameNoExt}.md`)})`;
     if (desc) {
       lines.push(`* ${linkPart} - ${desc.trim()}`);
     } else {
@@ -271,7 +264,10 @@ Browse all tags used across the wiki:
 }
 
 /**
- * Rebuilds the root index.md file listing all folders and overview pages dynamically.
+ * Rebuilds the bundle-root index.md listing all folders and overview pages dynamically.
+ * Its frontmatter declares the bundle (OKF v0.3 §8.1): `okf_version`, `title`, `description`
+ * and optionally `license`. Existing bundle-root frontmatter (e.g. a user-set `license`) is kept;
+ * only the legacy pre-0.3 `type` and `timestamp` keys are dropped.
  */
 export async function rebuildWikiRootIndex(wikiDir: string): Promise<void> {
   const indexPath = path.join(wikiDir, 'index.md');
@@ -287,32 +283,28 @@ export async function rebuildWikiRootIndex(wikiDir: string): Promise<void> {
     });
     for (const folder of collectionFolders) {
       const headerName = folder.charAt(0).toUpperCase() + folder.slice(1);
-      listItems.push(`- [[collections/${folder}/index|${headerName}]]`);
+      listItems.push(`- [${headerName}](${encodeLinkPath(`collections/${folder}/index.md`)})`);
     }
   }
 
   if (fs.existsSync(path.join(wikiDir, 'summaries'))) {
-    listItems.push(`- [[summaries/index|Summaries]]`);
+    listItems.push(`- [Summaries](summaries/index.md)`);
   }
 
   const overviewsDir = path.join(wikiDir, 'overviews');
   if (fs.existsSync(overviewsDir)) {
-    listItems.push(`- [[overviews/index|Overviews]]`);
+    listItems.push(`- [Overviews](overviews/index.md)`);
   }
 
   if (fs.existsSync(path.join(wikiDir, 'tags.md'))) {
-    listItems.push(`- [[tags|Tags]]`);
+    listItems.push(`- [Tags](tags.md)`);
   }
 
   // Sort list items alphabetically
   listItems.sort((a, b) => a.localeCompare(b));
 
   const indexContent = `---
-type: "Overview"
-title: "${vaultNameResolved} Wiki"
-description: "Home page for the ${vaultNameResolved} wiki."
-timestamp: "${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}"
----
+${YAML.stringify(buildBundleRootFrontmatter(indexPath, vaultNameResolved))}---
 # ${vaultNameResolved} Wiki
 
 Welcome to the wiki. Browse the available pages:
@@ -324,6 +316,23 @@ ${listItems.join('\n')}
   trackEngineWrite(indexPath);
   gitCommit(indexPath, 'Updated wiki index');
   console.log(`Created/updated base wiki index at ${indexPath}`);
+}
+
+/**
+ * Builds the bundle-root index.md frontmatter, keeping any existing keys.
+ */
+export function buildBundleRootFrontmatter(indexPath: string, vaultName: string): Record<string, any> {
+  let existing: Record<string, any> = {};
+  if (fs.existsSync(indexPath)) {
+    existing = parseFrontmatterFromString(fs.readFileSync(indexPath, 'utf8'));
+  }
+  const { type: _legacyType, timestamp: _legacyTimestamp, okf_version: _v, ...rest } = existing;
+  return {
+    okf_version: OKF_VERSION,
+    title: `${vaultName} Wiki`,
+    description: `Home page for the ${vaultName} wiki.`,
+    ...rest,
+  };
 }
 
 /**

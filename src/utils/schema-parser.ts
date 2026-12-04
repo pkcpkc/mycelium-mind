@@ -100,8 +100,8 @@ export function parseSchema(content: string): ParsedSchema {
 }
 
 /**
- * Loads a schema YAML file, strips $meta block, auto-injects default keys (timestamp, tags) if missing,
- * and returns the processed YAML string.
+ * Loads a schema YAML file, strips $meta block, auto-injects the OKF system keys
+ * (generated, status, sources, tags) if missing, and returns the processed YAML string.
  */
 export function loadAndInjectSchemaProperties(rawSchemaContent: string, schemaName?: string): string {
   try {
@@ -112,27 +112,28 @@ export function loadAndInjectSchemaProperties(rawSchemaContent: string, schemaNa
       if (metaIndex !== -1) {
         doc.contents.items.splice(metaIndex, 1);
       }
-      // Auto-inject missing system keys for OKF v0.2 conformance
+      // Auto-inject missing system keys for OKF v0.3 conformance.
+      // generated and sources are overwritten by the engine after synthesis.
       const keys = doc.contents.items.map(item => item.key && (item.key as any).value);
       
       if (!keys.includes('generated')) {
         const generatedNode = doc.createNode({
-          by: 'string', // Actor identifier
+          by: 'string', // Actor identifier (<producer>/<version>)
           at: '$TIMESTAMP' // Timestamp placeholder
         });
-        generatedNode.comment = ' Object | Required | Synthesis metadata (author and time).';
+        generatedNode.comment = ' Object | Required | Synthesis metadata (author and time of the last meaningful change).';
         doc.set('generated', generatedNode);
       }
 
       if (!keys.includes('status')) {
         const statusNode = doc.createNode('stable');
-        statusNode.comment = ' String | Required | Lifecycle state (draft | stable | deprecated).';
+        statusNode.comment = ' String | Optional | Lifecycle state (draft | stable | deprecated); absent means stable.';
         doc.set('status', statusNode);
       }
 
       if (!keys.includes('sources')) {
         const sourcesNode = doc.createNode([], { flow: true });
-        sourcesNode.comment = ' Array | Optional | Provenance references.';
+        sourcesNode.comment = ' Array | Optional | Provenance references ({ resource, title }).';
         doc.set('sources', sourcesNode);
       }
 

@@ -1,3 +1,4 @@
+import YAML from 'yaml';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -64,7 +65,7 @@ generated:
   at: "2026-06-24T10:38:00Z"
 ---
 # Deep Learning
-Deep learning details.
+Deep learning details, popularized by [[Andrej Karpathy]] and [[Not Yet Compiled]].
 `);
     }
 
@@ -97,6 +98,10 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     expect(fs.existsSync(path.join(wikiPath, 'config', 'mkdocs.yml'))).toBe(true);
     expect(fs.existsSync(path.join(wikiPath, 'config', 'config.yml'))).toBe(true);
     expect(fs.existsSync(path.join(wikiPath, 'wiki', 'index.md'))).toBe(true);
+    const initIndex = fs.readFileSync(path.join(wikiPath, 'wiki', 'index.md'), 'utf8');
+    expect(initIndex).toContain('okf_version: "0.3"');
+    expect(initIndex).not.toContain('{{');
+    expect(initIndex).not.toContain('[[');
 
     // Default plugins and scripts should NOT exist
     expect(fs.existsSync(path.join(wikiPath, 'plugins', 'collections', 'concepts'))).toBe(false);
@@ -169,6 +174,43 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     expect(fs.existsSync(path.join(wikiPath, 'wiki', 'collections', 'persons', 'index.md'))).toBe(true);
     expect(fs.existsSync(path.join(wikiPath, 'wiki', 'collections', 'concepts', 'index.md'))).toBe(true);
     expect(fs.existsSync(path.join(wikiPath, 'wiki', 'index.md'))).toBe(true);
+
+    // OKF v0.3: summary provenance
+    const summaryFm = YAML.parse(summaryContent.split('---')[1]);
+    expect(summaryFm.generated.by).toMatch(/^mycelium-mind\//);
+    expect(summaryFm.sources[0].resource).toMatch(/^\/assets\//);
+
+    // OKF v0.3: entity cards are finalized by the engine, not the LLM
+    const conceptContent = fs.readFileSync(conceptFile, 'utf8');
+    const conceptFm = YAML.parse(conceptContent.split('---')[1]);
+    expect(conceptFm.type).toBe('Concept');
+    expect(conceptFm.generated.by).toMatch(/^mycelium-mind\//);
+    expect(conceptFm.generated.at).not.toBe('2026-06-24T10:38:00Z');
+    expect(conceptFm.sources).toEqual([{ resource: '/summaries/Andrej Karpathy.md', title: 'Andrej Karpathy' }]);
+
+    // OKF v0.3: resolvable wikilinks become relative Markdown links; unresolved ones stay
+    expect(conceptContent).toContain('[Andrej Karpathy](../persons/Andrej%20Karpathy.md)');
+    expect(conceptContent).toContain('[[Not Yet Compiled]]');
+
+    // OKF v0.3: bundle root declares the version; folder indexes have no frontmatter
+    const rootIndex = fs.readFileSync(path.join(wikiPath, 'wiki', 'index.md'), 'utf8');
+    expect(rootIndex).toContain('okf_version: "0.3"');
+    expect(rootIndex).not.toContain('timestamp:');
+    expect(rootIndex).toContain('[Summaries](summaries/index.md)');
+    const personsIndex = fs.readFileSync(path.join(wikiPath, 'wiki', 'collections', 'persons', 'index.md'), 'utf8');
+    expect(personsIndex.startsWith('---')).toBe(false);
+    expect(personsIndex).toContain('[Andrej Karpathy](Andrej%20Karpathy.md)');
+    expect(personsIndex).toContain('(persons-cloud.md)');
+
+    // OKF v0.3: generated pages record `generated` instead of `timestamp`
+    const cloudFm = YAML.parse(fs.readFileSync(personsCloudFile, 'utf8').split('---')[1]);
+    expect(cloudFm.generated.by).toBe('process:mycelium-mind/collection-cloud');
+    expect(cloudFm.timestamp).toBeUndefined();
+    const timelineFm = YAML.parse(fs.readFileSync(timelineFile, 'utf8').split('---')[1]);
+    expect(timelineFm.generated.by).toBe('process:mycelium-mind/overviews/timeline');
+    expect(timelineFm.timestamp).toBeUndefined();
+    // Timeline source links are path-qualified, so they reach the summary, not the same-named person card
+    expect(fs.readFileSync(timelineFile, 'utf8')).toContain('[Andrej Karpathy](../summaries/Andrej%20Karpathy.md)');
   });
 
   it('resync command: should wipe and recreate summaries, collections and overviews from existing assets', async () => {
@@ -191,6 +233,24 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     expect(fs.existsSync(personFile)).toBe(true);
     expect(fs.existsSync(conceptFile)).toBe(true);
     expect(fs.existsSync(timelineFile)).toBe(true);
+
+    // OKF v0.3 output after a full rebuild
+    const summaryFm = YAML.parse(fs.readFileSync(summaryFile, 'utf8').split('---')[1]);
+    expect(summaryFm.generated.by).toMatch(/^mycelium-mind\//);
+    expect(summaryFm.sources[0].resource).toMatch(/^\/assets\//);
+    const conceptContent = fs.readFileSync(conceptFile, 'utf8');
+    const conceptFm = YAML.parse(conceptContent.split('---')[1]);
+    expect(conceptFm.generated.by).toMatch(/^mycelium-mind\//);
+    expect(conceptFm.sources).toEqual([{ resource: '/summaries/Andrej Karpathy.md', title: 'Andrej Karpathy' }]);
+    expect(conceptContent).toContain('[Andrej Karpathy](../persons/Andrej%20Karpathy.md)');
+    expect(conceptContent).toContain('[[Not Yet Compiled]]');
+    const timelineContent = fs.readFileSync(timelineFile, 'utf8');
+    expect(timelineContent).toContain('[Andrej Karpathy](../summaries/Andrej%20Karpathy.md)');
+    expect(YAML.parse(timelineContent.split('---')[1]).timestamp).toBeUndefined();
+    const rootIndex = fs.readFileSync(path.join(wikiPath, 'wiki', 'index.md'), 'utf8');
+    expect(rootIndex).toContain('okf_version: "0.3"');
+    expect(rootIndex).not.toContain('timestamp:');
+    expect(fs.readFileSync(path.join(wikiPath, 'wiki', 'collections', 'concepts', 'index.md'), 'utf8').startsWith('---')).toBe(false);
   });
 
   it('sync and resync commands with parallel execution: should execute sync and resync successfully', async () => {

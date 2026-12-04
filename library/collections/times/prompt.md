@@ -25,7 +25,7 @@ $SUMMARY_CONTENT
 Ensure your output matches this exact structure.
 
 ---
-[YAML frontmatter matching the Schema Specification above. Ensure type is "Times", title is "$VALUE", status is "stable", generated is { by: "agentic-compiler", at: "$TIMESTAMP" }, and other fields match the schema.]
+[YAML frontmatter matching the Schema Specification above. Ensure type is "Times", title is "$VALUE", status is "stable", and other fields match the schema. Keep any existing `sources` entries; `generated` and `sources` are finalized by the compiler.]
 ---
 # $VALUE
 
@@ -37,7 +37,7 @@ Ensure your output matches this exact structure.
 Merge the details from the summary context into the existing times page for `$VALUE`.
 - If the existing times page is empty, generate a new Times page from scratch matching the Target Output Format template exactly.
 - If the page already exists, merge the new details and dates without overwriting.
-- All internal links must be simple Obsidian wikilinks (e.g. `[[Andrej Karpathy]]`).
+- New internal links must be simple wikilinks (e.g. `[[Andrej Karpathy]]`); the compiler converts them into standard Markdown links once the target page exists. Keep existing Markdown links (e.g. `[Deep Learning](../concepts/Deep%20Learning.md)`) exactly as they are.
   - **Internal Link Normalization Rules (CRITICAL to avoid duplicates):**
     When linking to other concepts, persons, or entities, format the link text using strict normalization:
     - **Case Normalization:** Always use Title Case (e.g., `[[Sovereign Debt]]`, not `[[sovereign debt]]`).

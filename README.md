@@ -2,7 +2,7 @@
 
 [Mycelium Mind](https://github.com/pkcpkc/mycelium-mind) is a fully offline, schema-driven, multi-vault compiler pipeline and wiki engine built on top of **Obsidian** and **MkDocs**, powered by local LLMs via an OpenAI-compatible API.
 
-It is designed to ingest raw documents, notes, scanned PDFs, images, and audio recordings (podcasts, voice memos, interviews, meetings), synthesize them into structured metadata-rich cards (conforming to the **Open Knowledge Format (OKF)** standard), dynamically construct interactive relationships between concepts, and compile them into static documentation sites or sync them to an interactive **Open Notebook** research frontend.
+It is designed to ingest raw documents, notes, scanned PDFs, images, and audio recordings (podcasts, voice memos, interviews, meetings), synthesize them into structured metadata-rich cards (conforming to the **[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format) v0.3** standard), dynamically construct interactive relationships between concepts, and compile them into static documentation sites or sync them to an interactive **Open Notebook** research frontend.
 
 ```mermaid
 flowchart TD
@@ -115,8 +115,10 @@ Mycelium Mind is built on a convention-over-configuration architecture where kno
 
 2. **Open Knowledge Format (OKF) Schema Extensions**:
    - **Summary Ingestion Extension (`summary-schema-extension.yml`)**: Extends the base summary schema (`config/summary/schema.yml`). The compiler dynamically stitches all active collection extensions into the `$SCHEMA` variable of `config/summary/prompt.md`. When incoming documents are summarized, the LLM automatically extracts candidate entities under the corresponding collection key (matching both plural and singular forms).
-   - **Entity Card Schema & Auto-Injection (`schema.yml`)**: Governs the frontmatter specification for compiled entity cards. The compiler automatically validates types and auto-injects standard OKF system metadata (`timestamp`, `tags`) into the evaluated `$SCHEMA` block to guarantee schema consistency across all collections.
+   - **Entity Card Schema & Auto-Injection (`schema.yml`)**: Governs the frontmatter specification for compiled entity cards. The compiler automatically validates types and auto-injects standard OKF system metadata (`generated`, `status`, `sources`, `tags`) into the evaluated `$SCHEMA` block to guarantee schema consistency across all collections. After synthesis the engine stamps `generated` (`by: mycelium-mind/<model>`, `at`) and records the source summaries in `sources`, so provenance never depends on the LLM.
    - **Entity Compilation Prompts (`prompt.md`)**: Instructs the LLM on how to initialize new entity cards or merge new summary mentions into existing cards using evaluated template placeholders (`$VALUE`, `$SCHEMA`, `$EXISTING_CONTENT`, `$SUMMARY_CONTENT`).
+
+   - **OKF v0.3 bundle**: the compiled `wiki/` folder is an OKF bundle. Its root `index.md` declares `okf_version: "0.3"`, `title` and `description`; add a `license` (SPDX expression, e.g. `CC-BY-4.0`) or any other bundle-level key there and the compiler keeps it on every rebuild. Folder `index.md` files carry no frontmatter and list entries as `* [Title](relative-url) - description`. Because OKF does not treat `[[wikilinks]]` as links, every `overviews` run (and so every sync/resync) rewrites resolvable wikilinks into relative, percent-encoded Markdown links; wikilinks to pages that don't exist yet stay as they are until the target is compiled.
 
 3. **Sandboxed Overview Scripting (`node:vm`)**:
    - Rather than using static reporting templates, overview pages (`plugins/overviews/*.js`) run as sandboxed JavaScript scripts inside an isolated Node.js `vm` environment.
@@ -200,7 +202,7 @@ $SUMMARY_CONTENT
 ## Instructions
 - If the existing card is empty, generate a new page matching the template.
 - If the page already exists, merge new details without overwriting existing facts.
-- Internal links must use strict Obsidian wikilinks ([[Entity Name]]).
+- New internal links must use simple wikilinks ([[Entity Name]]); the compiler converts them into standard Markdown links once the target exists.
 - Output ONLY the valid markdown content without markdown code wraps.
 ````
 
@@ -263,7 +265,7 @@ Any overview script in `plugins/overviews/*.js` can programmatically emit its ow
 
 1. **Local & Offline First**: Designed to run entirely on your local machine using local LLMs (e.g. via oMLX, llama.cpp, Ollama, or LM Studio) through standard OpenAI-compatible API endpoints.
 2. **Multimodal & Audio Ingestion**: Natively processes text, markdown, scanned documents/images (OCR), and voice recordings/podcasts (Speech-to-Text via Whisper), converting unstructured media into structured markdown before entity synthesis.
-3. **Strict Schema Validation & Auto-Injection**: Vault entities are governed by markdown-defined schema specifications. Common system metadata such as `timestamp` and `tags` are automatically injected into the schema definitions and processed frontmatter at compile-time to reduce LLM prompt size and guarantee schema consistency.
+3. **Strict Schema Validation & Auto-Injection**: Vault entities are governed by markdown-defined schema specifications. Common system metadata such as `generated`, `status`, `sources` and `tags` are automatically injected into the schema definitions and processed frontmatter at compile-time to reduce LLM prompt size and guarantee schema consistency.
 4. **Isolated LLM Invocations**: To prevent context window overflow, each raw inbox document is processed individually. Entity syntheses are batched and compiled incrementally to scale to large vaults.
 5. **Git-Backed Version Control**: The compiler performs local git commits and tags directly inside the directory of each target wiki, ensuring clean revision history local to the vault itself.
 6. **Decoupled Architecture**: Each CLI command operates independently. Folder structures are dynamically inspected, allowing you to easily add new schemas, collections, or custom overview scripts.

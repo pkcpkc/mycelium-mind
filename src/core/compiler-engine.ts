@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import YAML from 'yaml';
-import { config } from '../utils/config.js';
 import { callAgenticModel, isNonRecoverableError } from '../utils/openai-api.js';
 import {
   toSafeFilename,
@@ -12,7 +11,8 @@ import { asyncPool } from '../utils/async-pool.js';
 import { trackEngineWrite } from '../utils/git.js';
 import { emitEvent, pageExisted, toVaultPath } from './hooks.js';
 import { parseFrontmatterFromString } from '../utils/fs-utils.js';
-import { CompilerStats, SummaryFrontmatter } from './types.js';
+import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
+import { agentActor, finalizeEntityCard, okfTimestamp, toBundlePath } from './okf.js';
 
 export interface SchemaTemplateInfo {
   promptTemplate: string;
@@ -189,18 +189,15 @@ export async function synthesizeSummary(
     frontmatter = {};
   }
 
-  const modelName = config.baseModelName || 'mycelium-mind-compiler';
-  const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-
   frontmatter.type = 'Summary';
   frontmatter.title = frontmatter.title || baseName;
   frontmatter.generated = {
-    by: `agentic/${modelName}`,
-    at: timestamp,
+    by: agentActor(),
+    at: okfTimestamp(),
   };
   frontmatter.status = 'stable';
   frontmatter.sources = referencedAssets.map(asset => ({
-    resource: `/${asset.startsWith('wiki/') ? asset.slice(5) : asset}`,
+    resource: toBundlePath(asset),
     title: path.basename(asset),
   }));
   frontmatter.assets = referencedAssets;
@@ -444,6 +441,8 @@ export async function compileEntityCard(options: {
   summaryContent?: string;
   sources?: SummarySourceContext[];
   maxSummariesPerBatch?: number;
+  /** Absolute paths of the summaries `summaryContent` came from, recorded as OKF `sources`. */
+  sourcePaths?: string[];
   template: SchemaTemplateInfo;
   verbose?: boolean;
 }): Promise<{ entityPath: string; compiledText: string; created: boolean; batches: number }> {
@@ -488,7 +487,7 @@ export async function compileEntityCard(options: {
       formattedSummaryContent = summaryContent || '';
     }
 
-    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const timestamp = okfTimestamp();
     const evaluatedSchema = template.schemaProperties
       .replace(/\$VALUE/g, entityName)
       .replace(/\$TIMESTAMP/g, timestamp);
@@ -514,7 +513,17 @@ Adhere strictly to the schema specification, link normalization rules, and targe
       { role: 'system', content: systemInstructions },
       { role: 'user', content: prompt }
     ]);
-    finalCompiledText = cleanMarkdownResponse(rawResponse);
+    const batchSourcePaths = batch.length > 0 ? batch.map(s => s.summaryPath) : (options.sourcePaths || []);
+    const sourceRefs: SourceReference[] = batchSourcePaths.map(p => ({
+      resource: toBundlePath(path.relative(wikiDir, p)),
+      title: path.basename(p, '.md'),
+    }));
+    finalCompiledText = finalizeEntityCard(cleanMarkdownResponse(rawResponse), {
+      entityName,
+      schemaName,
+      sources: sourceRefs,
+      at: timestamp,
+    });
     fs.writeFileSync(entityPath, finalCompiledText, 'utf8');
     trackEngineWrite(entityPath);
   }

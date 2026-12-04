@@ -10,6 +10,7 @@ import { buildSessionGraph, runOverviewScript } from '../utils/overview-runner.j
 import { publishWiki } from './publish.js';
 import { gitCreateBranch, gitCreatePR, enableGitCommits } from '../utils/git.js';
 import { withRun, emitEvent, toVaultPath } from '../core/hooks.js';
+import { normalizeBundleLinks } from '../core/okf.js';
 
 /**
  * Re-compiles the overview markdown files and rebuilds folder/root indexes.
@@ -104,7 +105,17 @@ async function runOverviews(
   }
   emitEvent('indexes.rebuilt', { indexes: indexResults });
 
-  // 3. Compile static site to HTML if targetHtmlPath is provided
+  // 3. Convert resolvable [[wikilinks]] into OKF Markdown links (OKF v0.3 §6.1)
+  try {
+    const converted = normalizeBundleLinks(wikiDir);
+    if (converted.length > 0) {
+      console.log(`Converted wikilinks to OKF Markdown links in ${converted.length} page(s).`);
+    }
+  } catch (e: any) {
+    console.error('Failed to convert wikilinks to OKF links:', e.message);
+  }
+
+  // 4. Compile static site to HTML if targetHtmlPath is provided
   if (targetHtmlPath && targetHtmlPath.trim()) {
     console.log(`\nCompiling static site to: ${targetHtmlPath}...`);
     await publishWiki(wikiPath, targetHtmlPath);

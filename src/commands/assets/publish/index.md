@@ -1,15 +1,14 @@
 ---
-type: "Overview"
+okf_version: "{{OKF_VERSION}}"
 title: "{{WIKI_NAME}} Wiki"
 description: "Home page for the {{WIKI_NAME}} wiki."
-timestamp: "{{TIMESTAMP}}"
 ---
 # {{WIKI_NAME}} Wiki
 
 Welcome to the wiki. Browse the available pages:
 
-- [[collections/concepts/index|Concepts]]
-- [[collections/persons/index|Persons]]
-- [[summaries/index|Summaries]]
-- [[overviews/index|Overviews]]
-- [[tags|Tags]]
+- [Concepts](collections/concepts/index.md)
+- [Persons](collections/persons/index.md)
+- [Summaries](summaries/index.md)
+- [Overviews](overviews/index.md)
+- [Tags](tags.md)

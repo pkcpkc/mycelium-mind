@@ -7,6 +7,20 @@ export const wikilinkRe = /\[\[([^\]]+)\]\]/g;
 export const stdLinkRe = /\[([^\]]+)\]\(((?!(?:https?:\/\/|mailto:))[^)]+?\.md)(#[^)]*)?\)/g;
 
 /**
+ * Turns a `#Heading` anchor into the id MkDocs generates for that heading
+ * (lowercase, punctuation dropped, spaces to dashes). Already-slugged anchors are unchanged.
+ */
+export function toMkdocsAnchor(anchor: string): string {
+  if (!anchor || anchor === '#') return anchor;
+  let text = anchor.startsWith('#') ? anchor.slice(1) : anchor;
+  try {
+    text = decodeURIComponent(text);
+  } catch {}
+  const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+  return `#${slug}`;
+}
+
+/**
  * Builds a file name-to-path index for fuzzy link rewriting.
  */
 export function buildDocsFileMap(docsDir: string): Record<string, string> {
@@ -108,7 +122,7 @@ export function rewriteMarkdownLinks(
       if (!label) {
         label = anchorPart ? `${targetClean} > ${anchorPart.slice(1)}` : targetClean;
       }
-      return `[${label.trim()}](${urlPath}${anchorPart})`;
+      return `[${label.trim()}](${urlPath}${toMkdocsAnchor(anchorPart)})`;
     } else {
       if (targetClean.startsWith('#')) {
         if (!label) label = targetClean.slice(1);
@@ -120,20 +134,39 @@ export function rewriteMarkdownLinks(
 
   newContent = newContent.replace(stdLinkRe, (match, label, pathPart, anchorPart = '') => {
     let cleanedPath = pathPart;
+    try {
+      // OKF links percent-encode spaces and reserved characters
+      cleanedPath = decodeURIComponent(pathPart);
+    } catch {}
     if (cleanedPath.startsWith('wiki/')) {
       cleanedPath = cleanedPath.slice(5);
     } else if (cleanedPath.startsWith('./wiki/')) {
       cleanedPath = cleanedPath.slice(7);
     }
 
-    let pathRelativeToDocs = cleanedPath;
-    if (cleanedPath.startsWith('.')) {
+    const toKey = (p: string) => {
+      const norm = path.posix.normalize(p.replace(/\\/g, '/'));
+      return (norm.endsWith('.md') ? norm.slice(0, -3) : norm).toLowerCase();
+    };
+    let targetRelPath: string | null = null;
+    if (cleanedPath.startsWith('/')) {
+      // OKF: a leading slash resolves from the bundle root
+      targetRelPath = findFuzzyMatch(toKey(cleanedPath.slice(1)), fileMap);
+    } else {
+      // OKF v0.3: any other path resolves from the containing file's directory
       const currentFileDirFromDocs = path.relative(docsDir, currentDirAbs);
-      pathRelativeToDocs = path.join(currentFileDirFromDocs, cleanedPath);
+      const fromCurrentDir = toKey(path.join(currentFileDirFromDocs, cleanedPath));
+      if (!fromCurrentDir.startsWith('..')) {
+        targetRelPath = fileMap[fromCurrentDir] ?? null;
+      }
+      // Pre-0.3 fallback: resolve from the bundle root
+      if (!targetRelPath && !cleanedPath.startsWith('.')) {
+        targetRelPath = findFuzzyMatch(toKey(cleanedPath), fileMap);
+      }
+      if (!targetRelPath && cleanedPath.startsWith('.')) {
+        targetRelPath = findFuzzyMatch(fromCurrentDir, fileMap);
+      }
     }
-    const relPathNoExt = pathRelativeToDocs.endsWith('.md') ? pathRelativeToDocs.slice(0, -3) : pathRelativeToDocs;
-    const relPathLower = relPathNoExt.toLowerCase().replace(/\\/g, '/');
-    let targetRelPath = findFuzzyMatch(relPathLower, fileMap);
 
     if (!targetRelPath) {
       const baseNameWithExt = path.basename(cleanedPath);
@@ -146,7 +179,7 @@ export function rewriteMarkdownLinks(
       const targetAbsPath = path.join(docsDir, targetRelPath);
       const relPath = path.relative(currentDirAbs, targetAbsPath);
       const normalizedPath = relPath.replace(/\\/g, '/');
-      return `[${label}](${normalizedPath}${anchorPart})`;
+      return `[${label}](${normalizedPath}${toMkdocsAnchor(anchorPart)})`;
     } else {
       return label;
     }

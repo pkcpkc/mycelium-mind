@@ -32,6 +32,7 @@ for (const s of summaries) {
           date: normalizeDate(t.date),
           title: String(t.title || t.event || '').trim(),
           source: s.title || s.name,
+          sourcePath: s.filePath,
           tagCount: tagCount
         });
       } else if (typeof t === 'string') {
@@ -41,6 +42,7 @@ for (const s of summaries) {
             date: normalizeDate(t.slice(0, colonIdx).trim()),
             title: t.slice(colonIdx + 1).trim(),
             source: s.title || s.name,
+            sourcePath: s.filePath,
             tagCount: tagCount
           });
         }
@@ -164,7 +166,10 @@ if (events.length > 0) {
     for (const event of yearEvents) {
       const dateLabel = event.date !== key ? `**${event.date}**: ` : '';
       const linkedTitle = addWikiLinks(event.title);
-      listBody += `- ${dateLabel}${linkedTitle} ([[${event.source}]])\n`;
+      const sourceLink = event.sourcePath
+        ? `[[${event.sourcePath.replace(/\.md$/, '')}|${event.source}]]`
+        : `[[${event.source}]]`;
+      listBody += `- ${dateLabel}${linkedTitle} (${sourceLink})\n`;
     }
     listBody += '\n';
   }

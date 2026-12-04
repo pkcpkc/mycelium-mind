@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
 import { projectRootDir } from '../utils/config.js';
+import { OKF_VERSION } from '../core/okf.js';
 
 const compiledAssetsPath = path.join(projectRootDir, 'build/commands/assets');
 const useCompiled = fs.existsSync(compiledAssetsPath);
@@ -79,10 +80,9 @@ export async function initWiki(
   // 4. Pre-populate default base wiki index.md
   const indexFile = path.join(absolutePath, 'wiki', 'index.md');
   const wikiName = path.basename(absolutePath);
-  const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const baseIndexContent = indexTemplate
     .replace(/{{WIKI_NAME}}/g, wikiName)
-    .replace(/{{TIMESTAMP}}/g, timestamp);
+    .replace(/{{OKF_VERSION}}/g, OKF_VERSION);
   writeFile(indexFile, baseIndexContent);
 
   // 5. Copy mycelium logo if available in the project root

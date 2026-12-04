@@ -78,6 +78,7 @@ export async function updateCollectionEntitiesForFile(
         schemaName,
         entityName,
         summaryContent,
+        sourcePaths: [targetPath],
         template,
         verbose,
       });

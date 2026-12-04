@@ -5,6 +5,7 @@ import YAML from 'yaml';
 import { readFrontmatter } from './fs-utils.js';
 import { gitCommit, trackEngineWrite } from './git.js';
 import { emitEvent, pageExisted, toVaultPath } from '../core/hooks.js';
+import { okfTimestamp, processActor } from '../core/okf.js';
 
 export interface EntityMetadata {
   name: string;
@@ -141,13 +142,13 @@ export async function runOverviewScript(
                entity.type.toLowerCase() === singular || 
                entity.type.toLowerCase() === plural;
       });
-      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties }));
+      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties, filePath: e.filePath }));
     },
     getSummaries: (filter?: any) => {
       const list = sessionGraph.filter(entity => {
         return entity.filePath.startsWith('summaries/') || entity.type.toLowerCase() === 'summary';
       });
-      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties }));
+      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties, filePath: e.filePath }));
     },
     getConcepts: (filter?: any) => {
       return context.getCollection('concepts', filter);
@@ -157,7 +158,7 @@ export async function runOverviewScript(
       const list = sessionGraph.filter(entity => {
         return entity.tags.some(t => t.toLowerCase() === searchTag);
       });
-      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties }));
+      return applyFilter(list, filter).map(e => ({ name: e.name, type: e.type, tags: e.tags, ...e.properties, filePath: e.filePath }));
     },
     writePage: (pageName: string, frontmatter: Record<string, any>, markdownBody: string) => {
       try {
@@ -168,11 +169,15 @@ export async function runOverviewScript(
         }
         const targetPath = path.join(overviewsDir, cleanName);
 
-        // Auto-inject base metadata properties
+        // Auto-inject base OKF metadata properties
+        const { timestamp: _legacyTimestamp, ...userFrontmatter } = frontmatter || {};
         const finalFrontmatter = {
           type: 'Overview',
-          ...frontmatter,
-          timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          ...userFrontmatter,
+          generated: {
+            by: processActor(`overviews/${basename.replace(/\.js$/, '')}`),
+            at: okfTimestamp(),
+          },
         };
 
         const content = `---\n${YAML.stringify(finalFrontmatter)}---\n${markdownBody}`;
