@@ -21,7 +21,7 @@ npm run cli -- <command>
 The local Python virtual environment is located at `./.venv/` in the project root.
 
 - It is created by `npm install` / `npm run setup` (`scripts/setup.js`), preferably with `uv`, which picks Python `3.11` from `.python-version`.
-- All Python packages, including `headroom-ai`, are installed in this environment.
+- All Python packages from `requirements.txt` (`knowledge-rag`, `mkdocs` and its theme/extensions) are installed in this environment.
 - Always execute Python-based commands using `./.venv/bin/python` or `./.venv/bin/<executable>`.
 
 ---

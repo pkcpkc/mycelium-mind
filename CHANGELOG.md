@@ -13,8 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **No more `mise`**: `.mise.toml` is removed. Node.js `>=22.12.0` is declared in `engines`, and Python `3.11` is pinned in `.python-version` (picked up by `uv venv` when `scripts/setup.js` creates `.venv`).
 
+### Removed
+- Unused `headroom-ai` runtime dependency.
+
 ### Fixed
 - Flaky hook test: the failing-script case could hit the 300 ms timeout under parallel test load.
+- `mm publish` on a fresh install: `requirements.txt` now includes `mkdocs`, `mkdocs-material` and `pymdown-extensions`, which the generated site needs.
+- The npm package no longer ships compiled tests or stale build output: `npm run build` clears `build/` first, and `build/__tests__` is excluded from the package.
+- Security: updated transitive `js-yaml` (via `gray-matter`) for GHSA-2883-xcg3-v3hh.
 
 ## [0.6.0] - 2026-11-01
 

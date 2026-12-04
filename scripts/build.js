@@ -2,11 +2,14 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
-// 1. Run typescript compiler
+// 1. Start from an empty build dir so outputs of deleted sources don't linger
+fs.rmSync('build', { recursive: true, force: true });
+
+// 2. Run typescript compiler
 console.log('Compiling TypeScript...');
 execSync('npx tsc', { stdio: 'inherit' });
 
-// 2. Helper to copy directory recursively
+// 3. Helper to copy directory recursively
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   const entries = fs.readdirSync(src, { withFileTypes: true });
@@ -21,7 +24,7 @@ function copyDir(src, dest) {
   }
 }
 
-// 3. Copy assets
+// 4. Copy assets
 console.log('Copying assets...');
 fs.copyFileSync(
   'src/utils/collection-cloud-template.md',

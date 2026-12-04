@@ -12,6 +12,7 @@
     "assets",
     "scripts",
     "requirements.txt",
+    "!build/__tests__",
     "!scripts/release.js"
   ],
   "bin": {
@@ -32,7 +33,6 @@
     "chokidar": "^4.0.3",
     "commander": "^15.0.0",
     "gray-matter": "^4.0.3",
-    "headroom-ai": "^0.1.0",
     "openai": "^6.44.0",
     "sirv": "^3.0.2",
     "yaml": "^2.9.0"
