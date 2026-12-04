@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
 ### Added
 - `npm run release` (`scripts/release.js`): one command that bumps the version, dates the changelog, tags, pushes, publishes to npm (running `npm login` interactively if needed) and creates the GitHub release. Supports `--dry-run` and `--publish-only` to resume.
 
