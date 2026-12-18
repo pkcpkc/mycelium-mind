@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { RunStoppedError } from './utils/run-stop.js';
 import { Command } from 'commander';
 import { createRequire } from 'module';
 import { initWiki } from './commands/init.js';
@@ -337,6 +338,10 @@ hooksCmd
 
 // ─── parse & run ─────────────────────────────────────────────────────────────
 program.parseAsync().catch(async (err: any) => {
+  if (err instanceof RunStoppedError) {
+    await flushHooks();
+    process.exit(130);
+  }
   console.error(err.stack || err.message);
   await flushHooks();
   process.exit(1);

@@ -7,6 +7,8 @@ models:
   stt: "stt"                      # Speech-to-Text model for audio files (.mp3, .wav, .m4a)
   tts: "tts"                      # Text-to-Speech model for voice & podcast synthesis
   api_url: "http://127.0.0.1:8000/v1"
+  max_retries: 4                  # Retries after a failed or empty model response (timeouts: at most 2)
+  request_timeout_ms: 300000      # Timeout per attempt (Node.js itself gives up after 300000)
 
 # Ingestion pipeline settings (optimal for local runners like oMLX / llama.cpp / Ollama)
 ingestion:

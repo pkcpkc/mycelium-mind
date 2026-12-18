@@ -189,7 +189,7 @@ Every command starts with `run.started` and ends with exactly one of `run.comple
   - `sync` / `resync` add `stats`: `summariesSuccess`, `summariesFailed`, `entitiesSuccess` / `entitiesFailed` per collection.
   - `overrides` adds `applied` and `skipped` counts.
 - `error.stage` is one of `preflight`, `summaries`, `entities`, `overrides`, `overviews`, `publish`, `notebook`, `git`.
-- `rolled_back` is `true` when the PR branch was discarded.
+- `rolled_back` is `true` when a failed `resync` restored the previous wiki. A failed `sync` keeps its progress and never rolls back.
 - `reason` (`run.skipped`) is one of `inbox_empty`, `inbox_missing`, `no_assets`, `no_modified_files`, `git_unavailable`.
 
 ### Ingestion (`sync`, `resync`)
@@ -200,7 +200,7 @@ Every command starts with `run.started` and ends with exactly one of `run.comple
 | `summary.created` / `summary.updated` | `path`, `title`, `status`, `tags[]`, `sources[]`, `assets[]`, `generated` (`{by, at}`), `entities`, `frontmatter_repaired`, `duration_ms` |
 | `summary.failed` | `inbox_file` (sync) or `asset` (resync), `error` |
 | `entity.created` / `entity.updated` | `collection`, `name`, `path`, `title`, `type`, `tags[]`, `status`, `source_summaries[]`, `sources_count`, `llm_batches`, `duration_ms` |
-| `entity.failed` | `collection`, `name`, `error` |
+| `entity.failed` | `collection`, `name`, `error`. Sent each time a card fails; the card is queued and retried, so `entity.created` / `entity.updated` may follow |
 | `inbox.consumed` | `files[]`: inbox files removed after their chunk compiled |
 
 - `extractor` is one of `text`, `ocr`, `pdf-ocr`, `stt`, `placeholder`. `asset.archived` is only emitted by `sync`; resync reuses archived assets.

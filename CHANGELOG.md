@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Entity cards that fail to compile are queued in `wiki/assets/.pending-entities.json` and retried at the end of the run and on every following `sync`, even with an empty inbox. Previously they stayed missing or outdated.
+- `models.max_retries` (default `4`) and `models.request_timeout_ms` (default `300000`) in `config/config.yml`.
+
+- Ctrl+C stops `sync` and `resync` cleanly. `sync` saves its progress and continues on the next run; `resync` restores the previous wiki. Press it twice to exit immediately.
+
+### Changed
+- A failed `sync` no longer rolls back: finished work stays on the sync branch, unfinished cards are queued, and unprocessed files stay in the inbox.
+- Chat, OCR and speech-to-text calls retry timeouts (at most twice), connection errors, rate limits, server errors and empty responses with increasing delays, honoring `Retry-After`.
+
+### Fixed
+- **Data loss:** a failed `sync` or `resync` ran `git checkout -- .` and `git clean -fd`, which deleted uncommitted files anywhere in the vault, including inbox files and archived originals. Neither command is used anymore.
+- If OCR or speech-to-text fails, the file now stays in the inbox for the next `sync` instead of being summarized from a placeholder. `resync` reads the originals of such files from older versions again. PDFs also stay in the inbox if `pdftoppm` is missing or cannot read them; blank PDF pages are skipped.
+- A file whose summary failed during `sync` is no longer archived twice.
+- Transient errors that merely contain the digits `401` (e.g. `char 4012`) no longer abort the whole run as an authentication failure.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

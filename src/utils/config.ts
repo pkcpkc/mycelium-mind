@@ -61,11 +61,23 @@ function loadYamlConfig() {
         if (m.stt || m.stt_model) {
           process.env.STT_MODEL_NAME = m.stt || m.stt_model;
         }
+        if (m.max_retries !== undefined) {
+          process.env.MODEL_MAX_RETRIES = String(m.max_retries);
+        }
+        if (m.request_timeout_ms !== undefined) {
+          process.env.MODEL_REQUEST_TIMEOUT_MS = String(m.request_timeout_ms);
+        }
       }
     } catch {
       // ignore
     }
   }
+}
+
+// Reads a non-negative integer from the environment, ignoring invalid values
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  return raw && /^\d+$/.test(raw) ? Number(raw) : fallback;
 }
 
 // Load env variables and config.yml
@@ -100,6 +112,10 @@ export const config = {
   sttModelName: process.env.STT_MODEL_NAME || 'stt',
   sttModelApiUrl: process.env.STT_MODEL_API_URL || baseModelApiUrl,
   sttModelApiKey: process.env.STT_MODEL_API_KEY || baseModelApiKey,
+
+  // Retries after a failed model call, and the timeout of each attempt
+  modelMaxRetries: envInt('MODEL_MAX_RETRIES', 4),
+  modelRequestTimeoutMs: envInt('MODEL_REQUEST_TIMEOUT_MS', 300_000) || 300_000,
 };
 
 export interface IngestionSettings {

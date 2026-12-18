@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import OpenAI, { toFile } from 'openai';
+import OpenAI, { APIConnectionTimeoutError, toFile } from 'openai';
 import { config } from './config.js';
+import { orStopped, RunStoppedError, throwIfStopped } from './run-stop.js';
 
 export interface Message {
   role: 'system' | 'user' | 'assistant';
@@ -44,6 +45,8 @@ export function getOpenAI(
     client = new OpenAI({
       baseURL,
       apiKey: safeApiKey,
+      timeout: config.modelRequestTimeoutMs,
+      maxRetries: 0, // withModelRetries handles retries
     });
     _clients.set(cacheKey, client);
   }
@@ -55,6 +58,7 @@ export function getOpenAI(
  */
 export function isNonRecoverableError(e: any): boolean {
   if (!e) return false;
+  if (e instanceof RunStoppedError) return true;
   const status = e.status || e.statusCode || e.response?.status;
   if (status === 401 || status === 403 || status === 404) {
     return true;
@@ -65,7 +69,8 @@ export function isNonRecoverableError(e: any): boolean {
   }
   const msg = String(e.message || '').toLowerCase();
   if (
-    msg.includes('401') ||
+    // Only trust a bare "401" in the text when there is no HTTP status, and never inside a longer number
+    (typeof status !== 'number' && /\b401\b/.test(msg)) ||
     msg.includes('invalid api key') ||
     msg.includes('incorrect api key') ||
     msg.includes('unauthorized') ||
@@ -78,6 +83,61 @@ export function isNonRecoverableError(e: any): boolean {
     return true;
   }
   return false;
+}
+
+const RETRY_BASE_DELAY_MS = 5_000;
+const RETRY_MAX_DELAY_MS = 60_000;
+const MAX_TIMEOUT_RETRIES = 2;
+
+/**
+ * Whether repeating a failed model call can help: timeouts, connection errors,
+ * rate limits, server errors and unusable (e.g. empty) responses.
+ */
+export function isRetryableError(e: any): boolean {
+  const status = e?.status;
+  if (typeof status === 'number') {
+    return status === 408 || status === 409 || status === 429 || status >= 500;
+  }
+  const code = e?.code || e?.cause?.code;
+  return code === 'ECONNREFUSED' || !isNonRecoverableError(e);
+}
+
+/**
+ * Delay before the given retry (0-based): the server's Retry-After, or exponential backoff with jitter.
+ */
+function retryDelayMs(e: any, retry: number): number {
+  const retryAfter = Number(e?.headers?.get?.('retry-after'));
+  if (retryAfter > 0) return Math.min(retryAfter * 1000, RETRY_MAX_DELAY_MS);
+  const backoff = Math.min(RETRY_BASE_DELAY_MS * 2 ** retry, RETRY_MAX_DELAY_MS);
+  return backoff * (0.75 + Math.random() * 0.5);
+}
+
+/**
+ * Runs a model call, retrying transient failures up to config.modelMaxRetries times.
+ * Timeouts are retried at most twice, since every attempt can block a worker for minutes.
+ */
+async function withModelRetries<T>(label: string, call: () => Promise<T>): Promise<T> {
+  let timeouts = 0;
+  for (let retry = 0; ; retry++) {
+    try {
+      throwIfStopped();
+      return await orStopped(call());
+    } catch (e: any) {
+      if (e instanceof RunStoppedError) throw e;
+      if (e instanceof APIConnectionTimeoutError) timeouts++;
+      // An empty OCR result usually means a blank page, so one retry is enough
+      if (retry >= config.modelMaxRetries || (e.emptyContent && retry >= 1) || timeouts > MAX_TIMEOUT_RETRIES || !isRetryableError(e)) {
+        console.error(`${label} API call failed via OpenAI SDK:`, e.message);
+        throw e;
+      }
+      const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+      const delay = isTest ? 0 : retryDelayMs(e, retry);
+      console.warn(
+        `${label} API call failed (${e.message}). Retry ${retry + 1}/${config.modelMaxRetries} in ${(delay / 1000).toFixed(0)}s...`
+      );
+      await orStopped(new Promise((resolve) => setTimeout(resolve, delay)));
+    }
+  }
 }
 
 /**
@@ -106,7 +166,7 @@ export async function preflightModelCheck(): Promise<void> {
  * Calls the OpenAI-compatible agentic model with messages.
  */
 export async function callAgenticModel(messages: Message[]): Promise<string> {
-  try {
+  return withModelRetries('LLM', async () => {
     const openai = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
     const response = await openai.chat.completions.create({
       model: config.baseModelName,
@@ -114,21 +174,18 @@ export async function callAgenticModel(messages: Message[]): Promise<string> {
     });
 
     const content = response.choices[0]?.message?.content;
-    if (content === undefined || content === null) {
+    if (!content?.trim()) {
       throw new Error('Invalid LLM response: empty message content');
     }
     return content;
-  } catch (e: any) {
-    console.error('LLM API call failed via OpenAI SDK:', e.message);
-    throw e;
-  }
+  });
 }
 
 /**
  * Calls the OpenAI-compatible OCR model with an image.
  */
 export async function callOcrModel(base64Img: string, format: string): Promise<string> {
-  try {
+  return withModelRetries('OCR', async () => {
     const openai = getOpenAI(config.ocrModelApiUrl, config.ocrModelApiKey, 'OCR_MODEL_API_URL');
     const response = await openai.chat.completions.create({
       model: config.ocrModelName,
@@ -153,20 +210,17 @@ export async function callOcrModel(base64Img: string, format: string): Promise<s
 
     const content = response.choices[0]?.message?.content;
     if (!content) {
-      throw new Error('Empty OCR response content');
+      throw Object.assign(new Error('Empty OCR response content'), { emptyContent: true });
     }
     return content.trim();
-  } catch (e: any) {
-    console.error('OCR API call failed via OpenAI SDK:', e.message);
-    throw e;
-  }
+  });
 }
 
 /**
  * Calls the OpenAI-compatible Speech-to-Text (STT) model to transcribe an audio file.
  */
 export async function callSttModel(audioFilePath: string): Promise<string> {
-  try {
+  return withModelRetries('STT', async () => {
     const openai = getOpenAI(config.sttModelApiUrl, config.sttModelApiKey, 'STT_MODEL_API_URL');
     const fileBuffer = fs.readFileSync(audioFilePath);
     const file = await toFile(fileBuffer, path.basename(audioFilePath));
@@ -180,9 +234,6 @@ export async function callSttModel(audioFilePath: string): Promise<string> {
       throw new Error('Empty STT transcription response');
     }
     return text.trim();
-  } catch (e: any) {
-    console.error('STT API call failed via OpenAI SDK:', e.message);
-    throw e;
-  }
+  });
 }
 

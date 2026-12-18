@@ -4,7 +4,7 @@ import {
   toSafeFilename,
   getFormattedDateTime
 } from '../utils/fs-utils.js';
-import { gitCreatePR, gitCreateBranch, gitCommitTracked, clearEngineWrites, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch } from '../utils/git.js';
+import { gitCreatePR, gitCreateBranch, gitCommitTracked, clearEngineWrites, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitKeepProgress, trackEngineWrite } from '../utils/git.js';
 import { validateAllPlugins } from './check-plugins.js';
 import { initWiki } from './init.js';
 import { overviewsWiki } from './overviews.js';
@@ -15,16 +15,26 @@ import {
   loadCollectionSchemaTemplates,
   filterCompanionFiles,
   compileEntitiesFromSummaries,
+  groupEntityTasksForSummaries,
   printCompilerStats,
-  emitSummaryEvent
+  emitSummaryEvent,
+  FailedEntityTask
 } from '../core/compiler-engine.js';
 import { withRun, emitEvent, pageExisted, toVaultPath, RunHandle } from '../core/hooks.js';
-import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
+import { addPendingEntities, loadPendingEntities, retryPendingEntities, toPendingFailures } from '../core/pending-entities.js';
+import { CompilerStats, ExtractedAssetContent, SummaryFrontmatter } from '../core/types.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
+import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
 
-type SyncOptions = { pr?: boolean; verbose?: boolean; commit?: boolean };
+type SyncOptions = {
+  pr?: boolean;
+  verbose?: boolean;
+  commit?: boolean;
+  /** false leaves Ctrl+C handling to the caller (used by watch mode). */
+  handleSignals?: boolean;
+};
 
 /**
  * Syncs the inbox folder with the wiki database.
@@ -36,7 +46,9 @@ export async function syncWiki(wikiPath: string, options?: SyncOptions): Promise
     absolutePath,
     'sync',
     { pr: options?.pr !== false, commit: !!options?.commit, verbose: !!options?.verbose },
-    (run) => runSync(absolutePath, run, options),
+    (run) => options?.handleSignals === false
+      ? runSync(absolutePath, run, options)
+      : withStopSignals(() => runSync(absolutePath, run, options)),
     { startData: () => ({ inbox_files: listInboxFiles(inboxDir).map(f => toVaultPath(path.join(inboxDir, f))) }) }
   );
 }
@@ -71,7 +83,9 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
   const inboxFiles = listInboxFiles(inboxDir);
 
-  if (inboxFiles.length === 0) {
+  const hasPendingEntities = loadPendingEntities(absolutePath).length > 0;
+
+  if (inboxFiles.length === 0 && !hasPendingEntities) {
     console.log('Inbox is empty. Nothing to sync.');
     run.skip('inbox_empty');
     return;
@@ -103,16 +117,17 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   const processedDir = path.join(assetsDateDir, 'processed');
   const sourcesDir = path.join(assetsDateDir, 'sources');
 
-  fs.mkdirSync(processedDir, { recursive: true });
-  fs.mkdirSync(sourcesDir, { recursive: true });
-
   const { filesToProcess, mdFiles } = filterCompanionFiles(inboxFiles);
 
   const totalSummaries = filesToProcess.length;
-  if (totalSummaries === 0) {
+  if (totalSummaries === 0 && !hasPendingEntities) {
     console.log('No inbox files to process. Skipping sync.');
     run.skip('inbox_empty');
     return;
+  }
+  if (totalSummaries > 0) {
+    fs.mkdirSync(processedDir, { recursive: true });
+    fs.mkdirSync(sourcesDir, { recursive: true });
   }
 
   const stats: CompilerStats = {
@@ -159,7 +174,10 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
     // 1. Synthesize summaries for the chunk with bounded concurrency
     run.setStage('summaries');
-    await asyncPool(concurrency, chunkFiles, async (file) => {
+    // Set when the run has to end; finished work of this chunk is saved before it is rethrown
+    let fatalError: any;
+    const summarizeFile = async (file: string) => {
+      throwIfStopped();
       const ext = path.extname(file).toLowerCase();
       const baseName = path.basename(file, ext);
       const filePath = path.join(inboxDir, file);
@@ -170,13 +188,13 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
         : undefined;
       const companionMdPath = companionMd ? path.join(inboxDir, companionMd) : undefined;
 
-      const extracted = await extractAsset(
-        filePath,
-        { processedDir, sourcesDir, dateToday, absoluteWikiRoot: absolutePath },
-        companionMdPath
-      );
-
+      let extracted: ExtractedAssetContent | undefined;
       try {
+        extracted = await extractAsset(
+          filePath,
+          { processedDir, sourcesDir, dateToday, absoluteWikiRoot: absolutePath },
+          companionMdPath
+        );
         const { frontmatter, fullMarkdown, frontmatterRepaired } = await synthesizeSummary(
           extracted.rawText,
           extracted.companionMetadata,
@@ -189,6 +207,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
         const summaryPath = path.join(wikiDir, 'summaries', summaryFilename);
         const existed = pageExisted(summaryPath);
         fs.writeFileSync(summaryPath, fullMarkdown, 'utf8');
+        trackEngineWrite(summaryPath);
         await queuedGitCommit(summaryPath, `Added summary for ${frontmatter.title}`);
 
         stats.summariesSuccess++;
@@ -211,36 +230,56 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           companionInboxFile: companionMdPath,
         });
       } catch (e: any) {
+        // The file stays in the inbox and is archived again next time; a second copy would be
+        // ingested twice by resync. Skip if a same-named file may share the archived companion.
+        const sharesName = filesToProcess.some(f => f !== file && path.basename(f, path.extname(f)) === baseName);
+        if (extracted && fs.existsSync(filePath) && !sharesName) {
+          for (const asset of extracted.referencedAssets) fs.rmSync(path.join(absolutePath, asset), { force: true });
+        }
         if (isNonRecoverableError(e)) {
           throw e;
         }
-        console.error(`LLM synthesis failed for ${file}:`, e.message);
+        console.error(`Failed to ${extracted ? 'summarize' : 'extract text from'} ${file}: ${e.message}. It stays in the inbox for the next sync.`);
         stats.summariesFailed++;
         emitEvent('summary.failed', { inbox_file: toVaultPath(filePath), error: e.message });
       }
-    });
+    };
+    try {
+      await asyncPool(concurrency, chunkFiles, summarizeFile);
+    } catch (e: any) {
+      fatalError = e;
+    }
 
     // 2. Extract, deduplicate, and compile entity pages for this chunk
     if (chunkProcessedSummaries.length > 0) {
-      run.setStage('entities');
-      await compileEntitiesFromSummaries({
-        summaries: chunkProcessedSummaries,
-        activeSchemas,
-        schemaTemplates,
-        concurrency,
-        maxSummariesPerBatch: maxSummariesPerEntity,
-        absoluteWikiRoot: absolutePath,
-        stats,
-        commitPrefix: 'Updated',
-        queuedGitCommit,
-        verbose: options?.verbose,
-        onEntityCompiled: (schemaName, entityName, sourcesCount, duration, taskIdx, totalTasksForSchema) => {
-          const currentFinished = ++completedEntitiesCount;
-          console.log(`[Step ${totalSummaries + currentFinished}] [${schemaName} ${taskIdx}/${totalTasksForSchema}] ${entityName} (${sourcesCount} source${sourcesCount > 1 ? 's' : ''}) done in ${duration}s`);
-        }
-      });
+      let failures: FailedEntityTask[];
+      if (fatalError) {
+        failures = groupEntityTasksForSummaries(chunkProcessedSummaries, activeSchemas, schemaTemplates)
+          .map(task => ({ ...task, error: `Not started: ${fatalError.message}` }));
+      } else {
+        run.setStage('entities');
+        ({ failures, fatalError } = await compileEntitiesFromSummaries({
+          summaries: chunkProcessedSummaries,
+          activeSchemas,
+          schemaTemplates,
+          concurrency,
+          maxSummariesPerBatch: maxSummariesPerEntity,
+          absoluteWikiRoot: absolutePath,
+          stats,
+          commitPrefix: 'Updated',
+          queuedGitCommit,
+          verbose: options?.verbose,
+          onEntityCompiled: (schemaName, entityName, sourcesCount, duration, taskIdx, totalTasksForSchema) => {
+            const currentFinished = ++completedEntitiesCount;
+            console.log(`[Step ${totalSummaries + currentFinished}] [${schemaName} ${taskIdx}/${totalTasksForSchema}] ${entityName} (${sourcesCount} source${sourcesCount > 1 ? 's' : ''}) done in ${duration}s`);
+          }
+        }));
+      }
 
-      // Transactional cleanup: only unlink inbox files after both summary AND entity compilations for the chunk have finished
+      // Queue failed cards before their inbox files are removed, so they are never lost
+      addPendingEntities(absolutePath, toPendingFailures(failures));
+
+      // Transactional cleanup: only unlink inbox files whose summary is written and whose cards are compiled or queued
       const consumed: string[] = [];
       for (const item of chunkProcessedSummaries) {
         if (fs.existsSync(item.originalInboxFile)) {
@@ -257,11 +296,25 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
     // Await any remaining git commits for this chunk
     await awaitGitCommits();
+    if (fatalError) throw fatalError;
   }
 
   if (totalSummaries > 0 && stats.summariesSuccess === 0) {
     throw new Error(`Sync failed: 0 of ${totalSummaries} summaries could be generated.`);
   }
+
+  // Give cards that failed in this or an earlier run another chance
+  run.setStage('entities');
+  await retryPendingEntities({
+    absoluteWikiRoot: absolutePath,
+    schemaTemplates,
+    concurrency,
+    maxSummariesPerBatch: maxSummariesPerEntity,
+    stats,
+    queuedGitCommit,
+    verbose: options?.verbose,
+  });
+  await awaitGitCommits();
 
   // 3. Compile Overviews and Rebuild Indexes
   run.setStage('overviews');
@@ -280,9 +333,16 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     gitCreatePR(absolutePath, branchName);
   }
 } catch (err: any) {
-  if (branchName) {
-    gitRollbackBranch(absolutePath, initialBranch, branchName);
+  // Never roll back: finished work is valid and its inbox files are already gone
+  await awaitGitCommits();
+  enableGitCommits(commits);
+  if (commits) {
+    gitCommitTracked(absolutePath, ['wiki/assets'], 'Sync: saved progress of an unfinished run');
   }
+  const savedOn = branchName ? gitKeepProgress(absolutePath, initialBranch, branchName) : null;
+  console.log(
+    `\nSync did not finish. Completed work is kept${savedOn ? ` on branch '${savedOn}'` : ''}. Run sync again to continue.`
+  );
   throw err;
 }
 }

@@ -44,6 +44,12 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 6. **MOC Rebuilding**: Rebuilds tag index pages and relationship clouds.
 7. **Git Isolation**: Commits all compiled outputs local to the vault's git repository.
 
+**Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on every following `sync`, even when the inbox is empty.
+
+**Unreadable files**: If OCR, transcription or summarizing fails, the file stays in `inbox/` and is tried again on the next `sync`. Reading PDFs requires `pdftoppm` (poppler).
+
+**Stopping and resuming**: Press Ctrl+C once to stop. Finished summaries and cards are kept, unfinished cards are queued, and files without a summary stay in `inbox/`. With PRs enabled, the progress is committed on the sync branch, which stays checked out. Run `mm sync` again to continue. The same happens when a run ends with a fatal error. A second Ctrl+C exits immediately without saving.
+
 **Options**:
 | Flag | Description |
 | :--- | :--- |
@@ -63,6 +69,8 @@ mm sync ./my-vault -v --no-pr
 ### `resync [wiki-path] [options]`
 
 Wipes the compiled entity and summary states and fully re-ingests/re-compiles all source material from archived assets. This is useful when you tweak collection prompts, update schema definitions, or modify overview scripts and want to rebuild the entire wiki from scratch.
+
+If a resync fails or you stop it with Ctrl+C, the summaries, cards and overviews from before the run are restored, including uncommitted changes, and the resync branch is deleted. Progress is not kept. During the run, the previous pages are stored in `.mm-resync-backup-*` in the vault.
 
 **Options**:
 | Flag | Description |
@@ -496,6 +504,8 @@ models:
   stt: "stt"                      # Speech-to-Text model for audio files (.mp3, .wav, .m4a)
   tts: "tts"                      # Text-to-Speech model for voice & podcast synthesis
   api_url: "http://127.0.0.1:8000/v1" # Local OpenAI-compatible API endpoint
+  max_retries: 4                  # Retries after a failed or empty model response (timeouts: at most 2)
+  request_timeout_ms: 300000      # Timeout per attempt (Node.js itself gives up after 300000)
 
 # Ingestion pipeline settings (continuous batching on Apple Silicon / local LLM)
 ingestion:

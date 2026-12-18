@@ -129,7 +129,7 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
 
   const engine = new WatchEngine(
     {
-      runSync: () => syncWiki(vaultRoot, { pr: false, commit: true, verbose: options.verbose }),
+      runSync: () => syncWiki(vaultRoot, { pr: false, commit: true, verbose: options.verbose, handleSignals: false }),
       runOverrides: () => overridesWiki(vaultRoot, { pr: false, commit: true, verbose: options.verbose }),
       pushToNotebook: async () => {
         if (!notebookEnabled) return;

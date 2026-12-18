@@ -28,30 +28,72 @@ export async function transcribeAudio(audioPath: string): Promise<string> {
 }
 
 /**
- * Processes PDF files using pdftoppm and ocrImage.
+ * Processes PDF files using pdftoppm and ocrImage. Throws if any page cannot be read.
  */
 export async function processPdf(pdfPath: string, tempDir: string): Promise<string> {
   try {
     fs.mkdirSync(tempDir, { recursive: true });
-    execFileSync('pdftoppm', ['-png', '-r', '150', pdfPath, path.join(tempDir, 'page')], { stdio: 'ignore' });
+    try {
+      execFileSync('pdftoppm', ['-png', '-r', '150', pdfPath, path.join(tempDir, 'page')], { stdio: 'ignore' });
+    } catch (e: any) {
+      throw new Error(
+        e.code === 'ENOENT'
+          ? 'pdftoppm is not installed (it is part of poppler, e.g. `brew install poppler`)'
+          : `pdftoppm could not read the PDF: ${e.message}`
+      );
+    }
     const pageFiles = fs.readdirSync(tempDir)
       .filter(f => f.startsWith('page-') && f.endsWith('.png'))
       .sort();
 
-    let combinedText = '';
+    const pages: string[] = [];
     for (const pageFile of pageFiles) {
-      const pagePath = path.join(tempDir, pageFile);
       console.log(`OCRing PDF page: ${pageFile}`);
-      const pageText = await ocrImage(pagePath);
-      combinedText += pageText + '\n\n';
+      try {
+        pages.push(await ocrImage(path.join(tempDir, pageFile)));
+      } catch (e: any) {
+        if (!e.emptyContent) throw e;
+        console.warn(`No text found on ${pageFile} of ${path.basename(pdfPath)}. Treating it as a blank page.`);
+      }
     }
-    return combinedText.trim();
-  } catch (e: any) {
-    console.warn(`pdftoppm PDF extraction failed or not available for ${pdfPath}. Using fallback placeholder. Error:`, e.message);
-    return `[PDF Content Placeholder for ${path.basename(pdfPath)}]`;
+    if (pages.length === 0) throw new Error('no text found on any page');
+    return pages.join('\n\n').trim();
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg'];
+
+/**
+ * Reads the text of a binary file via OCR or speech-to-text. Throws if that fails, so the
+ * caller can retry later instead of summarizing a placeholder.
+ */
+export async function extractBinaryText(
+  filePath: string,
+  absoluteWikiRoot: string
+): Promise<{ text: string; extractor: string }> {
+  const fileName = path.basename(filePath);
+  const ext = path.extname(fileName).toLowerCase();
+  if (IMAGE_EXTENSIONS.includes(ext)) {
+    return { text: await ocrImage(filePath), extractor: 'ocr' };
+  }
+  if (ext === '.pdf') {
+    const tempPdfDir = path.join(absoluteWikiRoot, 'inbox', `temp-pdf-${path.basename(fileName, path.extname(fileName))}`);
+    return { text: await processPdf(filePath, tempPdfDir), extractor: 'pdf-ocr' };
+  }
+  if (AUDIO_EXTENSIONS.includes(ext)) {
+    console.log(`Transcribing audio file: ${fileName} using STT model (${config.sttModelName})...`);
+    return { text: await transcribeAudio(filePath), extractor: 'stt' };
+  }
+  return { text: `[Audio/Binary transcription placeholder for ${fileName}]`, extractor: 'placeholder' };
+}
+
+/**
+ * Whether a stored transcription is a failure placeholder written by mm <= 0.7.0.
+ */
+export function isFailedTranscription(text: string): boolean {
+  return /^\[(OCR failed for image|PDF Content Placeholder for|Transcription failed for audio) .+\]$/.test(text.trim());
 }
 
 /**
@@ -84,36 +126,14 @@ export async function extractAsset(
       referencedAssets.push(`wiki/assets/${destDirs.dateToday}/sources/${fileName}`);
     }
   } else {
+    // Extract first: if it fails, nothing has been archived and the file can simply stay in the inbox
+    const extracted = await extractBinaryText(filePath, destDirs.absoluteWikiRoot);
+    const extractedText = extracted.text;
+    extractor = extracted.extractor;
+
     const destProcessed = path.join(destDirs.processedDir, fileName);
     fs.copyFileSync(filePath, destProcessed);
     referencedAssets.push(`wiki/assets/${destDirs.dateToday}/processed/${fileName}`);
-
-    let extractedText = '';
-    if (['.png', '.jpg', '.jpeg'].includes(ext)) {
-      extractor = 'ocr';
-      try {
-        extractedText = await ocrImage(filePath);
-      } catch (e: any) {
-        console.error(`OCR failed for image ${fileName}:`, e.message);
-        extractedText = `[OCR failed for image ${fileName}]`;
-      }
-    } else if (ext === '.pdf') {
-      extractor = 'pdf-ocr';
-      const tempPdfDir = path.join(destDirs.absoluteWikiRoot, 'inbox', `temp-pdf-${baseName}`);
-      extractedText = await processPdf(filePath, tempPdfDir);
-    } else if (AUDIO_EXTENSIONS.includes(ext)) {
-      extractor = 'stt';
-      try {
-        console.log(`Transcribing audio file: ${fileName} using STT model (${config.sttModelName})...`);
-        extractedText = await transcribeAudio(filePath);
-      } catch (e: any) {
-        console.error(`STT failed for audio ${fileName}:`, e.message);
-        extractedText = `[Transcription failed for audio ${fileName}]`;
-      }
-    } else {
-      extractor = 'placeholder';
-      extractedText = `[Audio/Binary transcription placeholder for ${fileName}]`;
-    }
 
     const txtFilename = `${baseName}_transcription.txt`;
     const destSource = path.join(destDirs.sourcesDir, txtFilename);

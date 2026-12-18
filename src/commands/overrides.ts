@@ -22,6 +22,7 @@ import {
   extractEntityTasksForSummary,
   emitEntityEvent
 } from '../core/compiler-engine.js';
+import { addPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
 import { SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, toVaultPath, RunHandle } from '../core/hooks.js';
 
@@ -87,6 +88,8 @@ export async function updateCollectionEntitiesForFile(
       affected.push({ collection: schemaName, name: entityName, path: toVaultPath(result.entityPath) });
     } catch (e: any) {
       console.error(`Failed to compile entity ${entityName}:`, e.message);
+      addPendingEntities(absolutePath, [{ schemaName, entityName, summaryPaths: [targetPath], error: e.message }]);
+      gitCommit(pendingEntitiesPath(absolutePath), `Queued ${schemaName} entity card for retry: ${entityName}`);
       emitEvent('entity.failed', { collection: schemaName, name: entityName, error: e.message });
     }
   }

@@ -468,7 +468,7 @@ export async function compileEntityCard(options: {
 
   let finalCompiledText = '';
 
-  for (const batch of sourceBatches) {
+  for (const [batchIdx, batch] of sourceBatches.entries()) {
     let existingContent = '';
     if (fs.existsSync(entityPath)) {
       existingContent = fs.readFileSync(entityPath, 'utf8');
@@ -509,10 +509,17 @@ export async function compileEntityCard(options: {
     const systemInstructions = `You are an expert knowledge extraction agent specialized in compiling and updating ${schemaName} entity cards.
 Adhere strictly to the schema specification, link normalization rules, and target markdown structure.`;
 
-    const rawResponse = await callAgenticModel([
-      { role: 'system', content: systemInstructions },
-      { role: 'user', content: prompt }
-    ]);
+    let rawResponse: string;
+    try {
+      rawResponse = await callAgenticModel([
+        { role: 'system', content: systemInstructions },
+        { role: 'user', content: prompt }
+      ]);
+    } catch (e: any) {
+      // Earlier batches are already merged into the card; only the rest needs a retry
+      e.remainingSources = sourceBatches.slice(batchIdx).flat();
+      throw e;
+    }
     const batchSourcePaths = batch.length > 0 ? batch.map(s => s.summaryPath) : (options.sourcePaths || []);
     const sourceRefs: SourceReference[] = batchSourcePaths.map(p => ({
       resource: toBundlePath(path.relative(wikiDir, p)),
@@ -567,13 +574,47 @@ export interface BatchCompileEntitiesOptions {
   onEntityCompiled?: (schemaName: string, entityName: string, sourcesCount: number, durationSec: string, taskIdx: number, totalTasksForSchema: number) => void;
 }
 
+/** A card that could not be compiled, with the sources not merged into it yet. */
+export interface FailedEntityTask extends GroupedEntityTask {
+  error: string;
+}
+
+export interface CompileEntitiesResult {
+  /** Cards still to be compiled, including those not started because of `fatalError`. */
+  failures: FailedEntityTask[];
+  /** Set when the run has to end (stopped by the user, endpoint unusable). Save `failures`, then rethrow. */
+  fatalError?: any;
+}
+
+/**
+ * Extracts and deduplicates the entity cards referenced by a batch of summaries.
+ */
+export function groupEntityTasksForSummaries(
+  summaries: BatchCompileEntitiesOptions['summaries'],
+  activeSchemas: string[],
+  schemaTemplates: Record<string, SchemaTemplateInfo | null>
+): GroupedEntityTask[] {
+  return deduplicateEntityTasks(
+    summaries.flatMap((item) => extractEntityTasksForSummary(item, activeSchemas, schemaTemplates))
+  );
+}
+
 /**
  * Extracts, deduplicates, and compiles entity cards from a batch of summaries with bounded concurrency.
  */
-export async function compileEntitiesFromSummaries(options: BatchCompileEntitiesOptions): Promise<void> {
+export async function compileEntitiesFromSummaries(options: BatchCompileEntitiesOptions): Promise<CompileEntitiesResult> {
+  const tasks = groupEntityTasksForSummaries(options.summaries, options.activeSchemas, options.schemaTemplates);
+  return compileGroupedEntityTasks({ ...options, tasks });
+}
+
+/**
+ * Compiles grouped entity tasks with bounded concurrency. Never throws; see CompileEntitiesResult.
+ */
+export async function compileGroupedEntityTasks(
+  options: Omit<BatchCompileEntitiesOptions, 'summaries' | 'activeSchemas'> & { tasks: GroupedEntityTask[] }
+): Promise<CompileEntitiesResult> {
   const {
-    summaries,
-    activeSchemas,
+    tasks: groupedTasks,
     schemaTemplates,
     concurrency,
     maxSummariesPerBatch,
@@ -585,13 +626,10 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
     onEntityCompiled
   } = options;
 
-  const entityTasks: EntityCompileTask[] = [];
-  for (const item of summaries) {
-    entityTasks.push(...extractEntityTasksForSummary(item, activeSchemas, schemaTemplates));
-  }
-
-  const groupedTasks = deduplicateEntityTasks(entityTasks);
-  if (groupedTasks.length === 0) return;
+  const failures: FailedEntityTask[] = [];
+  if (groupedTasks.length === 0) return { failures };
+  const unfinished = new Set(groupedTasks);
+  let fatalError: any;
 
   const schemaTotalTasks: Record<string, number> = {};
   const schemaTaskCounts: Record<string, number> = {};
@@ -600,7 +638,7 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
     schemaTaskCounts[t.schemaName] = 0;
   }
 
-  await asyncPool(concurrency, groupedTasks, async (groupedTask) => {
+  const compileTask = async (groupedTask: GroupedEntityTask) => {
     const { schemaName, entityName, sources } = groupedTask;
     const entityStartTime = Date.now();
     const template = schemaTemplates[schemaName];
@@ -608,6 +646,7 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
     if (!template) {
       stats.entitiesFailed[schemaName]++;
       emitEvent('entity.failed', { collection: schemaName, name: entityName, error: 'missing prompt/schema template' });
+      unfinished.delete(groupedTask);
       return;
     }
 
@@ -622,6 +661,7 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
         verbose,
       });
       const { entityPath } = result;
+      unfinished.delete(groupedTask);
 
       await queuedGitCommit(entityPath, `${commitPrefix} ${schemaName} entity card: ${entityName}`);
       stats.entitiesSuccess[schemaName]++;
@@ -638,6 +678,9 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
         onEntityCompiled(schemaName, entityName, sources.length, duration, taskIdx, schemaTotalTasks[schemaName]);
       }
     } catch (e: any) {
+      if (unfinished.delete(groupedTask)) {
+        failures.push({ schemaName, entityName, sources: e.remainingSources ?? sources, error: e.message });
+      }
       if (isNonRecoverableError(e)) {
         throw e;
       }
@@ -645,7 +688,15 @@ export async function compileEntitiesFromSummaries(options: BatchCompileEntities
       stats.entitiesFailed[schemaName]++;
       emitEvent('entity.failed', { collection: schemaName, name: entityName, error: e.message });
     }
-  });
+  };
+
+  try {
+    await asyncPool(concurrency, groupedTasks, compileTask);
+  } catch (e: any) {
+    fatalError = e;
+    for (const task of unfinished) failures.push({ ...task, error: `Not started: ${e.message}` });
+  }
+  return { failures, fatalError };
 }
 
 /**

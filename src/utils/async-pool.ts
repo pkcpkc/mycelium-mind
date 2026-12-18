@@ -23,15 +23,16 @@ export async function asyncPool<T, R>(
       try {
         results[index] = await taskFn(items[index], index);
       } catch (err) {
-        abortError = err;
-        throw err;
+        abortError ??= err;
       }
     }
   };
 
   const poolSize = Math.min(limit, items.length);
   const workers = Array.from({ length: poolSize }, () => worker());
-  await Promise.all(workers);
+  // Let running tasks settle before reporting a failure, so callers can save a consistent state
+  await Promise.allSettled(workers);
+  if (abortError) throw abortError;
 
   return results;
 }

@@ -289,28 +289,53 @@ export function gitGetCurrentBranch(wikiPath: string): string {
 }
 
 /**
- * Discards uncommitted modifications and returns to targetBranch, deleting the aborted branch if specified.
+ * Ends a run that stopped early without touching any file. Commits stay on the run's branch, which
+ * remains checked out; if the run committed nothing, the branch is removed again.
+ * Returns the branch holding the progress, if any.
  */
-export function gitRollbackBranch(wikiPath: string, targetBranch?: string, branchToDelete?: string): void {
+export function gitKeepProgress(wikiPath: string, initialBranch: string, branchName: string): string | null {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
-    return;
+    return null;
   }
+  const absolutePath = path.resolve(wikiPath);
   try {
-    const absolutePath = path.resolve(wikiPath);
-    runGit(['checkout', '--', '.'], absolutePath, 'ignore');
-    runGit(['clean', '-fd'], absolutePath, 'ignore');
-    if (targetBranch) {
-      runGit(['checkout', targetBranch], absolutePath, 'ignore');
+    if (gitGetCurrentBranch(absolutePath) !== branchName) return null;
+    const head = runGit(['rev-parse', 'HEAD'], absolutePath, 'pipe').trim();
+    let base = '';
+    try {
+      base = runGit(['rev-parse', '--verify', `refs/heads/${initialBranch}`], absolutePath, 'pipe').trim();
+    } catch {
+      // Detached HEAD or a repository without commits: keep the branch
     }
-    const deleteBranch = !!branchToDelete && branchToDelete !== targetBranch;
-    if (deleteBranch) {
-      runGit(['branch', '-D', branchToDelete!], absolutePath, 'ignore');
-      console.log(`Rolled back to branch '${targetBranch}' and deleted aborted branch '${branchToDelete}'.`);
-    }
-    emitEvent('git.rolled_back', { restored_branch: targetBranch ?? null, branch_deleted: deleteBranch ? branchToDelete : null });
+    if (head !== base) return branchName;
+    // Same commit, so switching back leaves the working tree as it is
+    runGit(['checkout', initialBranch], absolutePath, 'ignore');
+    runGit(['branch', '-D', branchName], absolutePath, 'ignore');
+    return null;
   } catch (e: any) {
-    console.error(`Failed during git rollback:`, e.message);
+    console.error(`Could not clean up branch ${branchName}:`, e.message);
+    return branchName;
   }
 }
 
-
+/**
+ * Drops a run's branch and its commits and returns to targetBranch. Only moves HEAD and the index:
+ * files in the working tree are never changed or deleted, so restore generated pages first.
+ */
+export function gitDiscardBranch(wikiPath: string, targetBranch: string, branchName: string): boolean {
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+    return false;
+  }
+  const absolutePath = path.resolve(wikiPath);
+  try {
+    if (gitGetCurrentBranch(absolutePath) !== branchName || targetBranch === 'HEAD') return false;
+    runGit(['symbolic-ref', 'HEAD', `refs/heads/${targetBranch}`], absolutePath, 'ignore');
+    runGit(['reset', '-q'], absolutePath, 'ignore');
+    runGit(['branch', '-D', branchName], absolutePath, 'ignore');
+    console.log(`Returned to branch '${targetBranch}' and deleted aborted branch '${branchName}'.`);
+    return true;
+  } catch (e: any) {
+    console.error(`Could not discard branch ${branchName}:`, e.message);
+    return false;
+  }
+}

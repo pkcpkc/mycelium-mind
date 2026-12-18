@@ -5,15 +5,17 @@ import {
   cleanMarkdownResponse,
   parseFrontmatterFromString
 } from '../utils/fs-utils.js';
-import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch } from '../utils/git.js';
+import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitDiscardBranch, gitKeepProgress } from '../utils/git.js';
 import { validateAllPlugins } from './check-plugins.js';
 import { initWiki } from './init.js';
 import { overviewsWiki } from './overviews.js';
 import { updateCollectionEntitiesForFile, diffStats } from './overrides.js';
 import { callAgenticModel, isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
+import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
+import { createWikiSnapshot, listLeftoverSnapshots, WikiSnapshot } from '../utils/wiki-snapshot.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
-import { extractArchivedAsset } from '../core/asset-extractor.js';
+import { extractArchivedAsset, extractBinaryText, isFailedTranscription } from '../core/asset-extractor.js';
 import {
   loadSummaryPromptTemplate,
   synthesizeSummary,
@@ -23,6 +25,7 @@ import {
   printCompilerStats,
   emitSummaryEvent
 } from '../core/compiler-engine.js';
+import { addPendingEntities, loadPendingEntities, retryPendingEntities, savePendingEntities, toPendingFailures } from '../core/pending-entities.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, pageExisted, setRunBaseline, toVaultPath, RunHandle } from '../core/hooks.js';
 
@@ -62,7 +65,7 @@ export async function resyncWiki(
     absolutePath,
     'resync',
     { pr: options?.pr !== false, verbose: !!options?.verbose, collection: options?.collection ?? null },
-    (run) => runResync(absolutePath, run, options)
+    (run) => withStopSignals(() => runResync(absolutePath, run, options))
   );
 }
 
@@ -102,6 +105,7 @@ async function runResync(
     gitCreateBranch(absolutePath, branchName);
   }
 
+  let snapshot: WikiSnapshot | undefined;
   try {
     if (!fs.existsSync(assetsDirParent)) {
       console.log('No assets folder found. Cannot resync.');
@@ -122,6 +126,12 @@ async function runResync(
     }
     schemasToCompile = [options.collection];
   }
+
+  // Keep a copy of the current pages, so a failed or stopped resync can restore them
+  for (const leftover of listLeftoverSnapshots(absolutePath)) {
+    console.warn(`Found the wiki backup of an interrupted resync: ${leftover}. Delete it if you don't need it.`);
+  }
+  snapshot = createWikiSnapshot(absolutePath);
 
   // 1. Clear generated folders
   console.log('Cleaning generated folders...');
@@ -155,6 +165,12 @@ async function runResync(
     }
     fs.mkdirSync(collectionsDir, { recursive: true });
   }
+
+  // Rebuilt collections start without queued retries
+  savePendingEntities(
+    absolutePath,
+    options?.collection ? loadPendingEntities(absolutePath).filter(e => e.collection !== options.collection) : []
+  );
 
   const overviewsDir = path.join(wikiDir, 'overviews');
   if (fs.existsSync(overviewsDir)) {
@@ -273,6 +289,7 @@ async function runResync(
       const currentSummaries: { summaryPath: string; frontmatter: SummaryFrontmatter }[] = [];
 
       await asyncPool(concurrency, filesToProcess, async (file) => {
+        throwIfStopped();
         const ext = path.extname(file).toLowerCase();
         const baseName = path.basename(file, ext);
         const summaryStartTime = Date.now();
@@ -292,6 +309,12 @@ async function runResync(
         } else {
           run.setStage('summaries');
           try {
+            if (isFailedTranscription(extracted.rawText)) {
+              // Older versions archived a placeholder when OCR/STT failed: read the original again
+              console.log(`Extracting text again from ${file} (failed during ingestion)...`);
+              extracted.rawText = (await extractBinaryText(path.join(processedPath, file), absolutePath)).text;
+              fs.writeFileSync(path.join(sourcesPath, `${baseName}_transcription.txt`), extracted.rawText, 'utf8');
+            }
             const { frontmatter, fullMarkdown, frontmatterRepaired } = await synthesizeSummary(
               extracted.rawText,
               extracted.companionMetadata,
@@ -337,7 +360,7 @@ async function runResync(
       // Extract, deduplicate, and compile entity pages for this ingestion event with bounded concurrency
       if (currentSummaries.length > 0) {
         run.setStage('entities');
-        await compileEntitiesFromSummaries({
+        const { failures, fatalError } = await compileEntitiesFromSummaries({
           summaries: currentSummaries,
           activeSchemas: schemasToCompile,
           schemaTemplates,
@@ -349,6 +372,8 @@ async function runResync(
           queuedGitCommit,
           verbose: options?.verbose,
         });
+        if (fatalError) throw fatalError;
+        addPendingEntities(absolutePath, toPendingFailures(failures));
       }
     } else if (event.type === 'override') {
       console.log(`Processing Override Event: ${event.timestamp}`);
@@ -409,10 +434,22 @@ async function runResync(
     }
   }
 
+  throwIfStopped();
   if (totalSummaries > 0 && stats.summariesSuccess === 0) {
     throw new Error(`Resync failed: 0 of ${totalSummaries} summaries could be generated.`);
   }
 
+  // Give cards that failed in this or an earlier run another chance
+  run.setStage('entities');
+  await retryPendingEntities({
+    absoluteWikiRoot: absolutePath,
+    schemaTemplates,
+    concurrency,
+    maxSummariesPerBatch: maxSummariesPerEntity,
+    stats,
+    queuedGitCommit,
+    verbose: options?.verbose,
+  });
   await awaitGitCommits();
 
   // 4. Overviews & Indexes
@@ -426,6 +463,10 @@ async function runResync(
     if (!pagesAfter.has(page)) emitEvent('page.deleted', { path: page, kind });
   }
 
+  // The rebuild is complete; from here on there is nothing to restore
+  snapshot.remove();
+  snapshot = undefined;
+
   printCompilerStats(stats, schemasToCompile, totalSummaries, 'Resync');
 
   run.setStage('git');
@@ -434,10 +475,19 @@ async function runResync(
     gitCreatePR(absolutePath, branchName);
   }
 } catch (err: any) {
-  if (branchName) {
-    gitRollbackBranch(absolutePath, initialBranch, branchName);
-  } else {
-    gitRollbackBranch(absolutePath, initialBranch);
+  await awaitGitCommits();
+  if (snapshot) {
+    try {
+      snapshot.restore();
+      const branchDeleted = !!branchName && gitDiscardBranch(absolutePath, initialBranch, branchName);
+      snapshot.remove();
+      console.log('\nResync did not finish. The wiki was restored to its state before the run.');
+      emitEvent('git.rolled_back', { restored_branch: initialBranch, branch_deleted: branchDeleted ? branchName : null });
+    } catch (e: any) {
+      console.error(`Could not restore the wiki: ${e.message}. Your previous pages are in ${snapshot.dir}.`);
+    }
+  } else if (branchName) {
+    gitKeepProgress(absolutePath, initialBranch, branchName);
   }
   throw err;
 }
