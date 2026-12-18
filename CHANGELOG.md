@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
 ### Added
 - Entity cards that fail to compile are queued in `wiki/assets/.pending-entities.json` and retried at the end of the run and on every following `sync`, even with an empty inbox. Previously they stayed missing or outdated.
 - `models.max_retries` (default `4`) and `models.request_timeout_ms` (default `300000`) in `config/config.yml`.
