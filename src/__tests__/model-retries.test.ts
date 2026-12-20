@@ -34,6 +34,13 @@ describe('model call retries', () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it('leaves the retry of a cut-off answer to the caller if asked to', async () => {
+    const create = vi.spyOn(client.chat.completions, 'create').mockResolvedValue(cutOff('# Half a pa'));
+    await expect(callAgenticModel([{ role: 'user', content: 'hi' }], { retryTruncated: false }))
+      .rejects.toMatchObject({ truncated: true, words: 4 });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the retry when only the first answer was cut off', async () => {
     vi.spyOn(client.chat.completions, 'create')
       .mockResolvedValueOnce(cutOff('# Half a pa'))

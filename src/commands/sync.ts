@@ -21,7 +21,7 @@ import {
   FailedEntityTask
 } from '../core/compiler-engine.js';
 import { withRun, emitEvent, pageExisted, toVaultPath, RunHandle } from '../core/hooks.js';
-import { addPendingEntities, loadPendingEntities, retryPendingEntities, toPendingFailures } from '../core/pending-entities.js';
+import { addPendingEntities, isRetryable, loadPendingEntities, retryPendingEntities, toPendingFailures } from '../core/pending-entities.js';
 import { CompilerStats, ExtractedAssetContent, SummaryFrontmatter } from '../core/types.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
@@ -86,7 +86,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
   const inboxFiles = listInboxFiles(inboxDir);
 
-  const hasPendingEntities = loadPendingEntities(absolutePath).length > 0;
+  const hasPendingEntities = loadPendingEntities(absolutePath).some(isRetryable);
 
   if (inboxFiles.length === 0 && !hasPendingEntities) {
     log.info('Inbox is empty. Nothing to sync.');

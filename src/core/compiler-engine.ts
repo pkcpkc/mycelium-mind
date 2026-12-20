@@ -13,6 +13,7 @@ import { emitEvent, pageExisted, toVaultPath } from './hooks.js';
 import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
 import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
+import { parseYamlMapping, repairYamlLocally } from './yaml-repair.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('compile');
@@ -89,18 +90,21 @@ export function sanitizeYamlString(str: string): string {
 }
 
 /**
- * Repairs malformed YAML frontmatter using the default agentic LLM.
+ * Repairs malformed YAML frontmatter using the default agentic LLM. Returns null if all attempts fail.
  */
 export async function repairFrontmatterWithLLM(
   brokenYaml: string,
   errorMessage: string,
-  maxAttempts: number = 2
-): Promise<any> {
+  maxAttempts: number = 2,
+  /** Page the frontmatter belongs to, for log lines. */
+  label: string = ''
+): Promise<Record<string, any> | null> {
+  const prefix = `Frontmatter repair${label ? ` (${label})` : ''}:`;
   let currentBroken = brokenYaml;
   let currentError = errorMessage;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    log.warn(`Frontmatter repair: Attempt ${attempt}/${maxAttempts} to fix malformed YAML via default model...`);
+    log.warn(`${prefix} Attempt ${attempt}/${maxAttempts} to fix malformed YAML via default model...`);
     try {
       const repairPrompt = `You are a YAML repair specialist. The following YAML frontmatter failed to parse:
 
@@ -112,8 +116,9 @@ ${currentBroken}
 
 Instructions:
 1. Fix all syntax, indentation, and structure errors (e.g. missing list bullets '-', unescaped characters, misaligned keys).
-2. Preserve all existing keys, values, and comments exactly as intended.
-3. Return ONLY the repaired, valid YAML without any surrounding markdown code blocks (no \`\`\`yaml) or conversational text.`;
+2. Inside a double-quoted string, escape every inner " as \\". This includes a plain " that closes a typographic quote such as „word".
+3. Preserve all existing keys, values, and comments exactly as intended.
+4. Return ONLY the repaired, valid YAML without any surrounding markdown code blocks (no \`\`\`yaml) or conversational text.`;
 
       const response = await callAgenticModel([
         { role: 'system', content: 'You are an expert YAML syntax validator and repair agent. Output valid YAML only.' },
@@ -121,22 +126,111 @@ Instructions:
       ]);
 
       const cleaned = sanitizeYamlString(response);
-      const parsed = YAML.parse(cleaned);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        log.info(`Frontmatter repair: Successfully repaired YAML frontmatter on attempt ${attempt}.`);
-        return parsed;
+      let parsed = repairYamlLocally(cleaned);
+      if (!parsed) {
+        try {
+          parsed = parseYamlMapping(cleaned);
+        } catch (err) {
+          // The next attempt needs the text its error message refers to, unless the answer was not YAML at all
+          if (err instanceof YAML.YAMLParseError) currentBroken = cleaned;
+          throw err;
+        }
       }
+      log.info(`${prefix} Successfully repaired YAML frontmatter on attempt ${attempt}.`);
+      return parsed;
     } catch (err: any) {
       if (isNonRecoverableError(err)) {
         throw err;
       }
       currentError = err.message || String(err);
-      log.warn(`Frontmatter repair: Attempt ${attempt} failed: ${currentError}`);
+      log.warn(`${prefix} Attempt ${attempt} failed: ${currentError}`);
     }
   }
 
-  log.error('Frontmatter repair: All repair attempts failed. Falling back to empty frontmatter.');
-  return {};
+  log.warn(`${prefix} All repair attempts failed.`);
+  return null;
+}
+
+/**
+ * Splits a page written by the model into its frontmatter YAML and body. Also handles a missing `---`
+ * delimiter. `yaml` is null if there is no frontmatter.
+ */
+export function splitModelPage(text: string): { yaml: string | null; body: string } {
+  // Drop a line such as "Here is the page:" in front of the frontmatter
+  const page = text.replace(/^(?!---|#)[^\n]+\n\s*(?=---\r?\n[\w$-]+:)/, '');
+  const split = splitFrontmatter(page);
+  // A heading inside the block means the closing `---` is missing and a later horizontal rule matched
+  if (split.yaml !== null && !/^#[ \t]/m.test(split.yaml)) return { yaml: split.yaml, body: split.body.trim() };
+  const headingIdx = page.search(/\n#[ \t]/);
+  if (headingIdx !== -1 && /^(---\r?\n|[\w$-]+:(\s|$))/.test(page)) {
+    return { yaml: page.slice(0, headingIdx), body: page.slice(headingIdx).trim() };
+  }
+  return { yaml: null, body: page };
+}
+
+/**
+ * Writes new frontmatter for a finished page. Much cheaper than writing the whole page again, and the
+ * text stays as it is. Throws if the answer is not valid either.
+ */
+export async function regenerateFrontmatter(body: string, instructions: string, label: string): Promise<Record<string, any>> {
+  log.info(`Frontmatter (${label}): Generating it again from the page text...`);
+  const response = await callAgenticModel([
+    { role: 'system', content: 'You write YAML frontmatter for existing wiki pages. Output valid YAML only.' },
+    {
+      role: 'user',
+      content: `Write the YAML frontmatter for the finished page below.
+
+Take the fields and the rules for their values from these instructions. Ignore what they say about the page text:
+<<<<INSTRUCTIONS>>>>
+${instructions}
+<<<<END_INSTRUCTIONS>>>>
+
+<<<<PAGE>>>>
+${body}
+<<<<END_PAGE>>>>
+
+Return ONLY the YAML, without the page text, code block wraps or explanations. Use \`[]\` for lists without entries.
+Inside a double-quoted string, escape every inner " as \\". This includes a plain " that closes a typographic quote such as „word".`,
+    },
+  ]);
+  const answer = cleanMarkdownResponse(response);
+  const yaml = sanitizeYamlString(splitModelPage(answer).yaml ?? answer);
+  const repaired = repairYamlLocally(yaml);
+  if (repaired) return repaired;
+  try {
+    return parseYamlMapping(yaml);
+  } catch (e: any) {
+    throw new Error(`Frontmatter is invalid and could not be generated again: ${e.message}`);
+  }
+}
+
+/**
+ * Gets valid frontmatter for a page in a fixed number of steps: fix it in code, let the model repair it
+ * (2 attempts), generate it again from the page text (1 attempt, needs `instructions`). Throws if all
+ * fail, so the caller can retry later instead of saving a page without its metadata.
+ */
+export async function recoverFrontmatter(
+  yaml: string | null,
+  body: string,
+  options: { label: string; instructions?: string }
+): Promise<{ frontmatter: Record<string, any>; usedModel: boolean }> {
+  const { label, instructions } = options;
+  const clean = yaml === null ? '' : sanitizeYamlString(yaml);
+  if (clean) {
+    let error: string;
+    try {
+      return { frontmatter: parseYamlMapping(clean), usedModel: false };
+    } catch (e: any) {
+      error = e.message;
+    }
+    const local = repairYamlLocally(clean);
+    if (local) return { frontmatter: local, usedModel: false };
+    log.warn(`Invalid frontmatter (${label}): ${error}`);
+    const repaired = await repairFrontmatterWithLLM(clean, error, 2, label);
+    if (repaired) return { frontmatter: repaired, usedModel: true };
+  }
+  if (!instructions) throw new Error(`Frontmatter is ${clean ? 'invalid and could not be repaired' : 'missing'}`);
+  return { frontmatter: await regenerateFrontmatter(body, instructions, label), usedModel: true };
 }
 
 /**
@@ -160,37 +254,11 @@ export async function synthesizeSummary(
 
   const summaryText = cleanMarkdownResponse(rawLlmResponse);
 
-  let frontmatter: any = {};
-  let bodyContent = summaryText;
-  let frontmatterStr = '';
-  let frontmatterRepaired = false;
-
-  const bodySplitIdx = summaryText.search(/\n#[ \t]/);
-  if (bodySplitIdx !== -1) {
-    frontmatterStr = summaryText.slice(0, bodySplitIdx).trim();
-    bodyContent = summaryText.slice(bodySplitIdx).trim();
-  } else if (summaryText.startsWith('---')) {
-    const parts = summaryText.split('---');
-    if (parts.length >= 3) {
-      frontmatterStr = parts[1].trim();
-      bodyContent = parts.slice(2).join('---').trim();
-    }
-  }
-
-  if (frontmatterStr) {
-    const cleanFmStr = sanitizeYamlString(frontmatterStr);
-    try {
-      frontmatter = YAML.parse(cleanFmStr) || {};
-    } catch (e: any) {
-      log.warn(`Failed to parse frontmatter: ${e.message}`);
-      frontmatter = await repairFrontmatterWithLLM(cleanFmStr, e.message);
-      frontmatterRepaired = true;
-    }
-  }
-
-  if (!frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) {
-    frontmatter = {};
-  }
+  const { yaml, body: bodyContent } = splitModelPage(summaryText);
+  const { frontmatter, usedModel: frontmatterRepaired } = await recoverFrontmatter(yaml, bodyContent, {
+    label: baseName,
+    instructions: summaryPrompt,
+  });
 
   frontmatter.type = 'Summary';
   frontmatter.title = frontmatter.title || baseName;
@@ -437,18 +505,21 @@ export function deduplicateEntityTasks(
 /** Share of the word target at which a card starts to get the length instruction. */
 const LENGTH_TARGET_THRESHOLD = 0.7;
 
+const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
 /**
  * Instruction that keeps a large card below the word target, or '' while it is still small.
+ * `force` adds it for any size, after an answer was too long for the model.
  */
-function lengthInstruction(existingContent: string, maxWords: number): string {
+function lengthInstruction(existingContent: string, maxWords: number, force = false): string {
   if (maxWords <= 0) return '';
-  const words = splitFrontmatter(existingContent).body.split(/\s+/).filter(Boolean).length;
-  if (words < maxWords * LENGTH_TARGET_THRESHOLD) return '';
+  const words = countWords(splitFrontmatter(existingContent).body);
+  if (!force && words < maxWords * LENGTH_TARGET_THRESHOLD) return '';
   return `
 
 ## Length Limit (overrides any instruction above to append or to keep everything)
 
-The whole page body must stay below ${maxWords} words. The existing content has about ${words} words${
+${force ? 'A previous answer was too long and was cut off. ' : ''}The whole page body must stay below ${maxWords} words. The existing content has about ${words} words${
     words > maxWords ? ', so condense it while merging' : ''
   }.
 - Organize by topic, not by source. Group sources that say the same into one statement and cite only the most important or most recent ones.
@@ -458,19 +529,38 @@ The whole page body must stay below ${maxWords} words. The existing content has 
 }
 
 /**
- * Repairs the frontmatter of a compiled card if it is not valid YAML, so the card keeps its metadata and sources.
+ * Word target after a cut-off answer: clearly below the length at which it was cut off.
  */
-async function ensureValidFrontmatter(text: string): Promise<string> {
-  const { yaml, body } = splitFrontmatter(text);
-  if (yaml === null) return text;
-  let error = 'Expected a mapping of keys to values';
-  try {
-    const parsed = YAML.parse(yaml);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return text;
-  } catch (e: any) {
-    error = e.message;
+function condensedTarget(answerWords: number, existingContent: string, maxWords: number): number {
+  const reached = Math.max(answerWords, countWords(splitFrontmatter(existingContent).body));
+  const target = Math.max(300, Math.floor(reached * 0.7));
+  return maxWords > 0 ? Math.min(maxWords, target) : target;
+}
+
+/** Schema of a collection with the placeholders of one card filled in. */
+export function cardSchema(template: SchemaTemplateInfo, entityName: string, timestamp: string): string {
+  return template.schemaProperties.replace(/\$VALUE/g, entityName).replace(/\$TIMESTAMP/g, timestamp);
+}
+
+/**
+ * Returns the page with valid frontmatter, see recoverFrontmatter. Valid pages are returned unchanged.
+ */
+export async function ensureValidFrontmatter(
+  text: string,
+  options: { label: string; instructions?: string }
+): Promise<string> {
+  const { yaml } = splitFrontmatter(text);
+  if (yaml !== null) {
+    try {
+      parseYamlMapping(yaml);
+      return text;
+    } catch {
+      // recovered below
+    }
   }
-  return `---\n${YAML.stringify(await repairFrontmatterWithLLM(yaml, error))}---\n${body}`;
+  const page = splitModelPage(text);
+  const { frontmatter } = await recoverFrontmatter(page.yaml, page.body, options);
+  return `---\n${YAML.stringify(frontmatter)}---\n${page.body}`;
 }
 
 /**
@@ -536,16 +626,15 @@ export async function compileEntityCard(options: {
     }
 
     const timestamp = okfTimestamp();
-    const evaluatedSchema = template.schemaProperties
-      .replace(/\$VALUE/g, entityName)
-      .replace(/\$TIMESTAMP/g, timestamp);
+    const evaluatedSchema = cardSchema(template, entityName, timestamp);
 
-    const prompt = template.promptTemplate
+    const basePrompt = template.promptTemplate
       .replace(/\$SCHEMA/g, evaluatedSchema)
       .replace(/\$VALUE/g, entityName)
       .replace(/\$TIMESTAMP/g, timestamp)
       .replace(/\$EXISTING_CONTENT/g, existingForPrompt || '(empty)')
-      .replace(/\$SUMMARY_CONTENT/g, formattedSummaryContent) + lengthInstruction(existingContent, maxEntityWords);
+      .replace(/\$SUMMARY_CONTENT/g, formattedSummaryContent);
+    const prompt = basePrompt + lengthInstruction(existingContent, maxEntityWords);
 
     if (verbose) {
       log.info(`Prompt for ${entityName} (${schemaName}):\n${prompt}\n${'='.repeat(50)}`);
@@ -554,13 +643,22 @@ export async function compileEntityCard(options: {
     const systemInstructions = `You are an expert knowledge extraction agent specialized in compiling and updating ${schemaName} entity cards.
 Adhere strictly to the schema specification, link normalization rules, and target markdown structure.`;
 
+    const label = `${schemaName}/${entityName}`;
+    const ask = (content: string, options?: { retryTruncated: boolean }) =>
+      callAgenticModel([{ role: 'system', content: systemInstructions }, { role: 'user', content }], options);
+
     let rawResponse: string;
     try {
-      rawResponse = await callAgenticModel([
-        { role: 'system', content: systemInstructions },
-        { role: 'user', content: prompt }
-      ]);
-      rawResponse = await ensureValidFrontmatter(cleanMarkdownResponse(rawResponse));
+      try {
+        rawResponse = await ask(prompt, { retryTruncated: false });
+      } catch (e: any) {
+        if (!e.truncated) throw e;
+        // The same prompt would most likely be cut off again
+        const target = condensedTarget(e.words ?? 0, existingContent, maxEntityWords);
+        log.warn(`The answer for ${label} was cut off at the output token limit. Trying again with a limit of ${target} words...`);
+        rawResponse = await ask(basePrompt + lengthInstruction(existingContent, target, true));
+      }
+      rawResponse = await ensureValidFrontmatter(cleanMarkdownResponse(rawResponse), { label, instructions: evaluatedSchema });
     } catch (e: any) {
       // Earlier batches are already merged into the card; only the rest needs a retry
       e.remainingSources = sourceBatches.slice(batchIdx).flat();

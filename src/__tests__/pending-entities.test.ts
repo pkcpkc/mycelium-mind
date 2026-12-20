@@ -55,12 +55,29 @@ describe('pending entity cards', () => {
     expect(fs.existsSync(card())).toBe(false);
     expect(fs.readdirSync(path.join(vault, 'inbox'))).toEqual([]);
     expect(loadPendingEntities(vault)).toEqual([
-      { collection: 'concepts', name: 'Deep Learning', summaries: ['wiki/summaries/Doc.md'], error: 'Request timed out.' },
+      { collection: 'concepts', name: 'Deep Learning', summaries: ['wiki/summaries/Doc.md'], error: 'Request timed out.', attempts: 1 },
     ]);
 
     await syncWiki(vault, { pr: false });
     expect(fs.existsSync(card())).toBe(true);
     expect(loadPendingEntities(vault)).toEqual([]);
+  });
+
+  it('stops retrying a card after three runs', async () => {
+    conceptFailures = Infinity;
+    for (let i = 0; i < 3; i++) await syncWiki(vault, { pr: false });
+    expect(loadPendingEntities(vault)[0].attempts).toBe(3);
+    const calls = vi.mocked(callAgenticModel).mock.calls.length;
+    await syncWiki(vault, { pr: false });
+    expect(vi.mocked(callAgenticModel).mock.calls.length).toBe(calls);
+    expect(loadPendingEntities(vault)).toHaveLength(1);
+  });
+
+  it('keeps the inbox file if the frontmatter of its summary cannot be recovered', async () => {
+    vi.mocked(callAgenticModel).mockImplementation(async () => '---\ntags: [x\n---\n# Doc');
+    await expect(syncWiki(vault, { pr: false })).rejects.toThrow('0 of 1 summaries');
+    expect(fs.readdirSync(path.join(vault, 'inbox'))).toEqual(['doc.md']);
+    expect(fs.readdirSync(path.join(vault, 'wiki', 'summaries')).filter((f) => f !== 'index.md')).toEqual([]);
   });
 
   it('retries failed cards at the end of a resync', async () => {

@@ -20,6 +20,15 @@ export interface PendingEntity {
   /** Vault-relative summary paths. */
   summaries: string[];
   error: string;
+  /** Number of runs whose retry failed. Missing means none. */
+  attempts?: number;
+}
+
+/** After this many runs a card is no longer retried automatically, only by `mm lint --fix`. */
+export const MAX_AUTO_RETRIES = 3;
+
+export function isRetryable(entry: PendingEntity): boolean {
+  return (entry.attempts ?? 0) < MAX_AUTO_RETRIES;
 }
 
 /**
@@ -30,7 +39,7 @@ export function pendingEntitiesPath(absoluteWikiRoot: string): string {
   return path.join(absoluteWikiRoot, 'wiki', 'assets', '.pending-entities.json');
 }
 
-const keyOf = (collection: string, name: string) => `${collection}::${name.toLowerCase().trim()}`;
+export const pendingKey = (collection: string, name: string) => `${collection}::${name.toLowerCase().trim()}`;
 
 export function loadPendingEntities(absoluteWikiRoot: string): PendingEntity[] {
   const file = pendingEntitiesPath(absoluteWikiRoot);
@@ -67,12 +76,12 @@ export function savePendingEntities(absoluteWikiRoot: string, entries: PendingEn
  */
 export function addPendingEntities(
   absoluteWikiRoot: string,
-  failures: { schemaName: string; entityName: string; summaryPaths: string[]; error: string }[]
+  failures: { schemaName: string; entityName: string; summaryPaths: string[]; error: string; attempts?: number }[]
 ): void {
   if (failures.length === 0) return;
-  const entries = new Map(loadPendingEntities(absoluteWikiRoot).map((e) => [keyOf(e.collection, e.name), e]));
+  const entries = new Map(loadPendingEntities(absoluteWikiRoot).map((e) => [pendingKey(e.collection, e.name), e]));
   for (const failure of failures) {
-    const key = keyOf(failure.schemaName, failure.entityName);
+    const key = pendingKey(failure.schemaName, failure.entityName);
     const summaries = failure.summaryPaths.map((p) =>
       path.relative(absoluteWikiRoot, p).split(path.sep).join('/')
     );
@@ -82,6 +91,7 @@ export function addPendingEntities(
       name: existing?.name ?? failure.entityName,
       summaries: [...new Set([...(existing?.summaries ?? []), ...summaries])],
       error: failure.error,
+      attempts: failure.attempts ?? existing?.attempts,
     });
   }
   savePendingEntities(absoluteWikiRoot, [...entries.values()]);
@@ -100,7 +110,8 @@ export function toPendingFailures(failures: FailedEntityTask[]) {
 }
 
 /**
- * Retries all queued cards once. Cards that fail again stay queued.
+ * Retries the queued cards once. Cards that fail again stay queued, but are skipped after
+ * MAX_AUTO_RETRIES runs unless they are selected with `only`.
  */
 export async function retryPendingEntities(options: {
   absoluteWikiRoot: string;
@@ -111,6 +122,8 @@ export async function retryPendingEntities(options: {
   stats: CompilerStats;
   queuedGitCommit: (filePath: string, message: string) => Promise<void>;
   verbose?: boolean;
+  /** Keys (see pendingKey) of the only cards to retry, also if they failed too often before. */
+  only?: Set<string>;
 }): Promise<void> {
   const { absoluteWikiRoot, schemaTemplates, stats } = options;
   const queued = loadPendingEntities(absoluteWikiRoot);
@@ -118,6 +131,8 @@ export async function retryPendingEntities(options: {
 
   const kept: PendingEntity[] = [];
   const tasks: GroupedEntityTask[] = [];
+  const attempts = new Map<string, number>();
+  const givenUp: PendingEntity[] = [];
   for (const entry of queued) {
     const label = `${entry.name} (${entry.collection})`;
     if (!schemaTemplates[entry.collection]) {
@@ -127,6 +142,16 @@ export async function retryPendingEntities(options: {
       } else {
         log.warn(`Dropping pending card ${label}: its collection is no longer installed.`);
       }
+      continue;
+    }
+    if (options.only) {
+      if (!options.only.has(pendingKey(entry.collection, entry.name))) {
+        kept.push(entry);
+        continue;
+      }
+    } else if (!isRetryable(entry)) {
+      kept.push(entry);
+      if (schemaTemplates[entry.collection]) givenUp.push(entry);
       continue;
     }
     const sources = entry.summaries
@@ -141,11 +166,19 @@ export async function retryPendingEntities(options: {
       log.warn(`Dropping pending card ${label}: its source summaries no longer exist.`);
       continue;
     }
+    attempts.set(pendingKey(entry.collection, entry.name), entry.attempts ?? 0);
     tasks.push({ schemaName: entry.collection, entityName: entry.name, sources });
   }
 
   // Every failure of this run is in the queue, so only count the ones that fail again
   for (const schemaName of Object.keys(stats.entitiesFailed)) stats.entitiesFailed[schemaName] = 0;
+  for (const entry of givenUp) stats.entitiesFailed[entry.collection]++;
+  if (givenUp.length > 0) {
+    log.warn(
+      `${givenUp.length} entity card(s) failed in ${MAX_AUTO_RETRIES} runs and are no longer retried: ` +
+        `${givenUp.map((e) => `${e.name} (${e.collection})`).join(', ')}. Run \`mm lint --fix\` to try again.`
+    );
+  }
 
   if (tasks.length > 0) log.info(`Retrying ${tasks.length} entity card(s) that failed earlier...`);
   const { failures, fatalError } = await compileGroupedEntityTasks({
@@ -156,10 +189,17 @@ export async function retryPendingEntities(options: {
   });
   // Failures are queued again with only the summaries that are still missing
   savePendingEntities(absoluteWikiRoot, kept);
-  addPendingEntities(absoluteWikiRoot, toPendingFailures(failures));
+  addPendingEntities(
+    absoluteWikiRoot,
+    toPendingFailures(failures).map((f) => {
+      const before = attempts.get(pendingKey(f.schemaName, f.entityName)) ?? 0;
+      // A stopped run or an unusable endpoint says nothing about the card
+      return { ...f, attempts: fatalError ? before : before + 1 };
+    })
+  );
   if (fatalError) throw fatalError;
 
   if (failures.length > 0) {
-    log.warn(`${failures.length} entity card(s) still failed. They are saved and will be retried on the next sync.`);
+    log.warn(`${failures.length} entity card(s) still failed. They stay queued. See \`mm lint\`.`);
   }
 }

@@ -222,3 +222,22 @@ export function extractArchivedAsset(
   };
 }
 
+/**
+ * Like extractArchivedAsset, but reads the original again if OCR/STT failed during ingestion
+ * (older versions archived a placeholder).
+ */
+export async function loadArchivedAsset(
+  fileName: string,
+  paths: { processedPath: string; sourcesPath: string; dateFolder: string },
+  mdFiles: string[],
+  absoluteWikiRoot: string
+): Promise<ExtractedAssetContent> {
+  const extracted = extractArchivedAsset(fileName, paths, mdFiles);
+  if (isFailedTranscription(extracted.rawText)) {
+    log.info(`Extracting text again from ${fileName} (failed during ingestion)...`);
+    extracted.rawText = (await extractBinaryText(path.join(paths.processedPath, fileName), absoluteWikiRoot)).text;
+    const baseName = path.basename(fileName, path.extname(fileName));
+    fs.writeFileSync(path.join(paths.sourcesPath, `${baseName}_transcription.txt`), extracted.rawText, 'utf8');
+  }
+  return extracted;
+}

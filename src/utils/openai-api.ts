@@ -122,7 +122,7 @@ function retryDelayMs(e: any, retry: number): number {
  * Runs a model call, retrying transient failures up to config.modelMaxRetries times.
  * Timeouts are retried at most twice, since every attempt can block a worker for minutes.
  */
-async function withModelRetries<T>(label: string, call: () => Promise<T>): Promise<T> {
+async function withModelRetries<T>(label: string, call: () => Promise<T>, retryTruncated = true): Promise<T> {
   let timeouts = 0;
   for (let retry = 0; ; retry++) {
     try {
@@ -131,6 +131,8 @@ async function withModelRetries<T>(label: string, call: () => Promise<T>): Promi
     } catch (e: any) {
       if (e instanceof RunStoppedError) throw e;
       if (e instanceof APIConnectionTimeoutError) timeouts++;
+      // The caller has a better prompt for the next attempt
+      if (e.truncated && !retryTruncated) throw e;
       // An empty OCR result usually means a blank page, and a cut-off answer is slow and
       // likely to be cut off again, so one retry is enough for both
       if (retry >= config.modelMaxRetries || ((e.emptyContent || e.truncated) && retry >= 1) || timeouts > MAX_TIMEOUT_RETRIES || !isRetryableError(e)) {
@@ -170,9 +172,10 @@ export async function preflightModelCheck(): Promise<void> {
 }
 
 /**
- * Calls the OpenAI-compatible agentic model with messages.
+ * Calls the OpenAI-compatible agentic model with messages. An answer cut off at the output limit is
+ * rejected with `truncated: true` and `words`, the length it reached.
  */
-export async function callAgenticModel(messages: Message[]): Promise<string> {
+export async function callAgenticModel(messages: Message[], options?: { retryTruncated?: boolean }): Promise<string> {
   return withModelRetries('LLM', async () => {
     const openai = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
     const response = await openai.chat.completions.create({
@@ -185,7 +188,7 @@ export async function callAgenticModel(messages: Message[]): Promise<string> {
     if (choice?.finish_reason === 'length') {
       throw Object.assign(
         new Error('Invalid LLM response: cut off at the output token limit (finish_reason "length"). Raise max_tokens on the model server'),
-        { truncated: true }
+        { truncated: true, words: (choice.message?.content ?? '').split(/\s+/).filter(Boolean).length }
       );
     }
     const content = choice?.message?.content;
@@ -193,7 +196,7 @@ export async function callAgenticModel(messages: Message[]): Promise<string> {
       throw new Error('Invalid LLM response: empty message content');
     }
     return content;
-  });
+  }, options?.retryTruncated);
 }
 
 /**

@@ -69,7 +69,7 @@ Deep learning details, popularized by [[Andrej Karpathy]] and [[Not Yet Compiled
 `);
     }
 
-    return Promise.resolve('# Mocked Content');
+    return Promise.resolve('---\ntags: []\n---\n# Mocked Content');
   })
 }));
 

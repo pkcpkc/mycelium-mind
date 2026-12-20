@@ -145,6 +145,21 @@ program
     await contradictionsWiki(wikiPath);
   });
 
+// ─── lint ────────────────────────────────────────────────────────────────────
+program
+  .command('lint')
+  .description('Find broken, incomplete or missing pages (no LLM needed), and fix them with --fix')
+  .argument('[wiki-path]', 'target wiki directory', '.')
+  .option('--fix [targets...]', 'fix problems: all (default), categories (yaml, metadata, cutoff, queued, unsummarized) or page paths')
+  .option('--no-pr', 'with --fix: do not create a branch, commit, push, or open a pull request')
+  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
+  .action(async (wikiPath: string, opts: { fix?: true | string[]; pr: boolean; verbose?: boolean }) => {
+    const { lintWiki } = await import('./commands/lint.js');
+    const fix = opts.fix === true ? ['all'] : opts.fix;
+    const errors = await lintWiki(wikiPath, { fix, pr: opts.pr, verbose: !!opts.verbose });
+    if (errors > 0) process.exitCode = 1;
+  });
+
 // ─── check-plugins ───────────────────────────────────────────────────────────
 program
   .command('check-plugins')

@@ -44,7 +44,11 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 6. **MOC Rebuilding**: Rebuilds tag index pages and relationship clouds.
 7. **Git Isolation**: Commits all compiled outputs local to the vault's git repository.
 
-**Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on every following `sync`, even when the inbox is empty.
+**Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on following `sync` runs, even when the inbox is empty. After 3 runs a card is no longer retried automatically; [`mm lint --fix queued`](#lint-wiki-path-options) tries it again.
+
+**Invalid frontmatter**: Common mistakes such as unescaped quotes are fixed without a model call. Otherwise the model repairs the YAML (2 attempts), then writes the frontmatter again from the finished text (1 attempt). If that fails too, nothing is saved: a card is queued and its old version stays, and the file of a summary stays in `inbox/`.
+
+**Cards that get too long**: If the answer for a card is cut off at the model's output limit, it is requested again with a word limit. Set `ingestion.max_entity_words` to keep cards short from the start.
 
 **Unreadable files**: If OCR, transcription or summarizing fails, the file stays in `inbox/` and is tried again on the next `sync`. Reading PDFs requires `pdftoppm` (poppler).
 
@@ -85,6 +89,48 @@ mm resync
 
 # Rebuild only the 'persons' collection, keeping summaries intact
 mm resync --collection persons
+```
+
+---
+
+### `lint [wiki-path] [options]`
+
+Finds broken, incomplete and missing pages. It only reads files and needs no model. Exits with code `1` if there are errors; warnings alone do not fail.
+
+| Category | Finds | Severity | How `--fix` repairs it |
+| :--- | :--- | :--- | :--- |
+| `yaml` | Frontmatter that is missing or not valid YAML | error | In code if possible, otherwise with the model. The text stays as it is. |
+| `metadata` | Pages without any field from the model (error), or without some required fields of the schema (warning) | error / warning | The model writes the frontmatter again from the text. The text stays as it is. |
+| `cutoff` | Text that looks cut off. This is a guess. | warning | Summaries are written again from the archived file, cards are compiled again from their summaries. |
+| `queued` | Entity cards that failed to compile | error | Compiles them, also after 3 failed runs. |
+| `unsummarized` | Archived files without a summary | error | Writes the summary and compiles its cards. |
+
+When a summary is fixed, entity cards that were never compiled from it are compiled too.
+
+**Options**:
+| Flag | Description |
+| :--- | :--- |
+| `--fix [targets...]` | Fix problems. Targets are `all` (default), categories, or paths of pages, and can be combined. `yaml` often works without the model. |
+| `--no-pr` | With `--fix`: do not create a branch, commit, push or open a pull request. |
+| `-v, --verbose` | Print assembled LLM prompts to standard output. |
+
+Put the wiki path before `--fix`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff`), and never rewrites the text of pages with edits saved by `mm overrides`.
+
+```bash
+# Report problems
+mm lint
+
+# Fix all invalid frontmatter
+mm lint --fix yaml
+
+# Fix two categories in another vault without a pull request
+mm lint ./my-vault --no-pr --fix yaml metadata
+
+# Fix one page
+mm lint --fix "wiki/collections/concepts/Deep Learning.md"
+
+# Fix everything
+mm lint --fix all
 ```
 
 ---

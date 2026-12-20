@@ -2,20 +2,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   toSafeFilename,
-  cleanMarkdownResponse,
   parseFrontmatterFromString
 } from '../utils/fs-utils.js';
 import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitDiscardBranch, gitKeepProgress } from '../utils/git.js';
 import { validateAllPlugins } from './check-plugins.js';
 import { initWiki } from './init.js';
 import { overviewsWiki } from './overviews.js';
-import { updateCollectionEntitiesForFile, diffStats } from './overrides.js';
-import { callAgenticModel, isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
+import { applyDiffWithLLM, updateCollectionEntitiesForFile, diffStats } from './overrides.js';
+import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { createWikiSnapshot, listLeftoverSnapshots, WikiSnapshot } from '../utils/wiki-snapshot.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
-import { extractArchivedAsset, extractBinaryText, isFailedTranscription } from '../core/asset-extractor.js';
+import { loadArchivedAsset } from '../core/asset-extractor.js';
 import {
   loadSummaryPromptTemplate,
   synthesizeSummary,
@@ -296,12 +295,6 @@ async function runResync(
         const baseName = path.basename(file, ext);
         const summaryStartTime = Date.now();
 
-        const extracted = extractArchivedAsset(
-          file,
-          { processedPath, sourcesPath, dateFolder: event.dateFolder },
-          mdFiles
-        );
-
         let summaryItem: { summaryPath: string; frontmatter: SummaryFrontmatter } | null = null;
         const matchingKey = `wiki/assets/${event.dateFolder}/processed/${file}`;
 
@@ -311,12 +304,12 @@ async function runResync(
         } else {
           run.setStage('summaries');
           try {
-            if (isFailedTranscription(extracted.rawText)) {
-              // Older versions archived a placeholder when OCR/STT failed: read the original again
-              log.info(`Extracting text again from ${file} (failed during ingestion)...`);
-              extracted.rawText = (await extractBinaryText(path.join(processedPath, file), absolutePath)).text;
-              fs.writeFileSync(path.join(sourcesPath, `${baseName}_transcription.txt`), extracted.rawText, 'utf8');
-            }
+            const extracted = await loadArchivedAsset(
+              file,
+              { processedPath, sourcesPath, dateFolder: event.dateFolder },
+              mdFiles,
+              absolutePath
+            );
             const { frontmatter, fullMarkdown, frontmatterRepaired } = await synthesizeSummary(
               extracted.rawText,
               extracted.companionMetadata,
@@ -396,16 +389,9 @@ async function runResync(
         const originalContent = fs.existsSync(fullFilePath) ? fs.readFileSync(fullFilePath, 'utf8') : '';
 
         log.info(`Re-applying override to ${override.file} via LLM`);
-        const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
-        const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${override.diff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
-
         let recreatedContent = '';
         try {
-          const response = await callAgenticModel([
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ]);
-          recreatedContent = cleanMarkdownResponse(response);
+          recreatedContent = await applyDiffWithLLM(originalContent, override.diff, override.file);
           fs.writeFileSync(fullFilePath, recreatedContent, 'utf8');
           await queuedGitCommit(fullFilePath, `Re-applied override for ${path.basename(override.file)}`);
 

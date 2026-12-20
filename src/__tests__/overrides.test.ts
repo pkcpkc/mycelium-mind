@@ -181,7 +181,7 @@ Pioneering AI engineer.
     vi.mocked(callAgenticModel).mockImplementationOnce(async () => {
       // The user keeps typing while the model call is in flight
       fs.writeFileSync(summaryFile, '# Andrej Karpathy\nsecond edit\n', 'utf8');
-      return '# Andrej Karpathy\nLLM result\n';
+      return '---\ntype: Summary\n---\n# Andrej Karpathy\nLLM result\n';
     });
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 

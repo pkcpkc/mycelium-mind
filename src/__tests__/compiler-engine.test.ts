@@ -10,6 +10,7 @@ import {
   filterCompanionFiles,
   sanitizeYamlString,
   repairFrontmatterWithLLM,
+  splitModelPage,
   synthesizeSummary,
   compileEntityCard
 } from '../core/compiler-engine.js';
@@ -182,17 +183,65 @@ findings:
 
       const parsed = await repairFrontmatterWithLLM(brokenYaml, 'All mapping items must start at the same column');
       expect(parsed).toBeDefined();
-      expect(parsed.findings).toHaveLength(2);
-      expect(parsed.findings[0]).toBe('Constitutional Court declaring tax court reforms as adequate progress');
-      expect(parsed.findings[1]).toBe('Magistrate recruitment continuing at a good pace');
+      expect(parsed!.findings).toHaveLength(2);
+      expect(parsed!.findings[0]).toBe('Constitutional Court declaring tax court reforms as adequate progress');
+      expect(parsed!.findings[1]).toBe('Magistrate recruitment continuing at a good pace');
       expect(callAgenticModel).toHaveBeenCalledTimes(1);
     });
 
-    it('should fallback to empty object if LLM repair fails all attempts', async () => {
-      vi.mocked(callAgenticModel).mockResolvedValue('still: invalid: yaml: :::');
+    it('returns null if LLM repair fails all attempts', async () => {
+      vi.mocked(callAgenticModel).mockResolvedValue('still: [invalid');
 
       const parsed = await repairFrontmatterWithLLM('broken', 'syntax error', 2);
-      expect(parsed).toEqual({});
+      expect(parsed).toBeNull();
+    });
+
+    it('sends the failed answer together with its own error on the second attempt', async () => {
+      vi.mocked(callAgenticModel).mockReset()
+        .mockResolvedValueOnce('tags: [second')
+        .mockResolvedValueOnce('tags: [ok]');
+      expect(await repairFrontmatterWithLLM('tags: [first', 'first error')).toEqual({ tags: ['ok'] });
+      const prompt = vi.mocked(callAgenticModel).mock.calls[1][0].at(-1)!.content;
+      expect(prompt).toContain('tags: [second');
+      expect(prompt).not.toContain('tags: [first');
+      expect(prompt).not.toContain('first error');
+    });
+
+    it('fixes unescaped quotes in a summary without another model call, and keeps text before the heading', async () => {
+      vi.mocked(callAgenticModel).mockReset().mockResolvedValueOnce(
+        '---\ntitle: T\nfindings:\n  - "Die Formulierung „wörtlich" ist unzureichend"\n---\nIntro text.\n\n# T\nBody'
+      );
+      const result = await synthesizeSummary('raw', undefined, 'base', 'prompt', []);
+      expect(callAgenticModel).toHaveBeenCalledTimes(1);
+      expect((result.frontmatter as any).findings).toEqual(['Die Formulierung „wörtlich" ist unzureichend']);
+      expect(result.bodyContent).toBe('Intro text.\n\n# T\nBody');
+      expect(result.frontmatterRepaired).toBe(false);
+    });
+
+    it('generates the frontmatter again from the page text if it cannot be repaired', async () => {
+      vi.mocked(callAgenticModel).mockReset()
+        .mockResolvedValueOnce('---\ntags: [x\n---\n# T\nBody')
+        .mockResolvedValueOnce('tags: [x')
+        .mockResolvedValueOnce('tags: [x')
+        .mockResolvedValueOnce('title: T\ntags: [new]');
+      const result = await synthesizeSummary('raw', undefined, 'base', 'the prompt', []);
+      expect(result.frontmatter.tags).toEqual(['new']);
+      expect(result.bodyContent).toBe('# T\nBody');
+      const last = vi.mocked(callAgenticModel).mock.calls[3][0].at(-1)!.content;
+      expect(last).toContain('the prompt');
+      expect(last).toContain('# T\nBody');
+    });
+
+    it('fails after a fixed number of model calls instead of returning a summary without metadata', async () => {
+      vi.mocked(callAgenticModel).mockReset().mockResolvedValue('---\ntags: [x\n---\n# T\nBody');
+      await expect(synthesizeSummary('raw', undefined, 'base', 'prompt', [])).rejects.toThrow('could not be generated again');
+      expect(callAgenticModel).toHaveBeenCalledTimes(4);
+    });
+
+    it('splits pages with a missing delimiter or an introduction', () => {
+      expect(splitModelPage('---\na: 1\n# T\nx\n\n---\ny')).toEqual({ yaml: '---\na: 1', body: '# T\nx\n\n---\ny' });
+      expect(splitModelPage('Here it is:\n---\na: 1\n---\n# T')).toEqual({ yaml: 'a: 1', body: '# T' });
+      expect(splitModelPage('Some text.\n# T\nx')).toEqual({ yaml: null, body: 'Some text.\n# T\nx' });
     });
 
     it('should self-heal in synthesizeSummary when LLM initially produces invalid YAML frontmatter', async () => {
@@ -287,6 +336,25 @@ describe('compileEntityCard', () => {
     expect(parseFrontmatterFromString(text).tags).toEqual(['closed']);
     expect(text).toContain('Body');
     expect(resources()).toEqual(['/summaries/a.md']);
+  });
+
+  it('keeps the old card if the frontmatter cannot be recovered', async () => {
+    const old = '---\ntype: Concept\ntags: [a]\n---\n# X\nOld';
+    writeCard(old);
+    vi.mocked(callAgenticModel).mockReset().mockResolvedValue('---\ntags: [x\n---\n# X\nNew');
+    await expect(compile(['a'])).rejects.toMatchObject({ remainingSources: [{ summaryTitle: 'a' }] });
+    expect(fs.readFileSync(cardPath(), 'utf8')).toBe(old);
+  });
+
+  it('asks for a condensed card after a cut-off answer', async () => {
+    vi.mocked(callAgenticModel).mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error('cut off'), { truncated: true, words: 1000 }))
+      .mockResolvedValueOnce('---\ntype: Concept\n---\n# X');
+    await compile(['a']);
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[0]).not.toContain('Length Limit');
+    expect(prompts()[1]).toContain('below 700 words');
+    expect(vi.mocked(callAgenticModel).mock.calls[0][1]).toEqual({ retryTruncated: false });
   });
 
   it('asks for a shorter text only when a card gets near the word target', async () => {

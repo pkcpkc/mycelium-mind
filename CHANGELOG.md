@@ -13,13 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mm-wiki`, a second command that searches and reads the compiled wiki straight from its Markdown files: `search`, `get`, `list`, `categories`, `similar`, `links` and `stats`. A light alternative to `mm rag` that needs no server, Python, index or model. It matches words, not meaning. Built with [openapi-cli-kit](https://github.com/pkcpkc/openapi-cli-kit).
 - `mm skill [wiki-path]` installs the `mm-wiki` agent skill into a vault (`.agents/skills`, or `--dir .claude/skills`).
 
+- `mm lint` finds invalid or incomplete frontmatter, cut-off pages, queued cards and archived files without a summary. It needs no model. `--fix` repairs everything, selected categories (`yaml`, `metadata`, `cutoff`, `queued`, `unsummarized`) or single pages.
+
 ### Changed
+- Pages whose frontmatter cannot be repaired are no longer saved with empty metadata. The model writes the frontmatter again from the text; if that fails, the card is queued or the file stays in the inbox.
+- A card whose answer is cut off at the output limit is requested again with a word limit instead of the same prompt.
+- Queued entity cards are retried automatically in at most 3 runs.
+- `overrides` no longer saves a page if the model returns invalid frontmatter.
 - Log lines have a standard format with local date and time, level and area: `2026-12-18 14:20:29 INFO  [sync] ...`. Warnings and errors go to stderr. Uses `consola`.
 
 ### Fixed
 - `models.request_timeout_ms` above `300000` now takes effect. Node.js used to end the request after 300 s.
 - The model no longer sees or copies the `sources` list of entity cards. On cards with many sources the list used up the output limit, and entries could get lost. The engine keeps the list itself.
 - Entity cards with invalid YAML frontmatter are repaired before they are saved, as summaries already were.
+- Unescaped quotes in YAML frontmatter, such as a German „quote" closed with a plain `"`, and values that need quotes are fixed without a model call. If the model has to repair the frontmatter, its second attempt now gets the text that belongs to the error, and log lines name the page.
+- Text between the frontmatter and the first heading of a summary no longer breaks its frontmatter.
 - LLM answers cut off at the output token limit (`finish_reason: "length"`) are retried once and then rejected, instead of being saved as complete summaries or entity cards.
 - Removed the misleading `[Step n]` counter from `sync` and `resync`. In `sync` it jumped by the number of all remaining summaries whenever entity cards were compiled. Card progress now names the inbox chunk its count belongs to.
 

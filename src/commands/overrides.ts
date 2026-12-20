@@ -20,6 +20,7 @@ import { initWiki } from './init.js';
 import {
   loadCollectionSchemaTemplates,
   compileEntityCard,
+  ensureValidFrontmatter,
   extractEntityTasksForSummary,
   emitEntityEvent
 } from '../core/compiler-engine.js';
@@ -47,6 +48,24 @@ export function diffStats(diff: string): { additions: number; deletions: number 
     else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
   }
   return { additions, deletions };
+}
+
+/**
+ * Applies the diff of a manual edit to a page via LLM. Throws if the result has no valid frontmatter,
+ * so a page is never replaced by one that lost its metadata.
+ */
+export async function applyDiffWithLLM(originalContent: string, diff: string, file: string): Promise<string> {
+  const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
+  const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${diff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
+  const response = cleanMarkdownResponse(
+    await callAgenticModel([
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ])
+  );
+  // Pages such as index.md have no frontmatter
+  if (!originalContent.startsWith('---') && !response.startsWith('---')) return response;
+  return ensureValidFrontmatter(response, { label: file });
 }
 
 /**
@@ -197,16 +216,9 @@ async function runOverrides(
 
     // 3. Re-create the edited document using the LLM with logical-apply prompt
     log.info(`Re-creating manually edited document via LLM: ${file}`);
-    const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
-    const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${fileDiff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
-
     let recreatedContent = '';
     try {
-      const response = await callAgenticModel([
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ]);
-      recreatedContent = cleanMarkdownResponse(response);
+      recreatedContent = await applyDiffWithLLM(originalContent, fileDiff, file);
     } catch (e: any) {
       log.error(`LLM logical-apply failed for ${file}:`, e.message);
       skipped(file, 'llm_failed');

@@ -1,0 +1,161 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { initWiki } from '../commands/init.js';
+import { createSelector, lintWiki } from '../commands/lint.js';
+import { cutOffReason, lintVault } from '../core/lint.js';
+import { addPendingEntities, loadPendingEntities } from '../core/pending-entities.js';
+import { parseFrontmatterFromString } from '../utils/fs-utils.js';
+import { callAgenticModel, preflightModelCheck } from '../utils/openai-api.js';
+
+vi.mock('child_process', () => ({ execSync: vi.fn(() => Buffer.from('')) }));
+vi.mock('../utils/openai-api.js', () => ({
+  preflightModelCheck: vi.fn(() => Promise.resolve()),
+  isNonRecoverableError: vi.fn(() => false),
+  callAgenticModel: vi.fn(),
+}));
+
+describe('mm lint', () => {
+  let dir: string;
+  let vault: string;
+  const ASSET = 'wiki/assets/20260101-000000/processed/doc.md';
+  const SUMMARY = 'wiki/summaries/Doc.md';
+  const CARD = 'wiki/collections/concepts/Deep Learning.md';
+  const put = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(vault, file)), { recursive: true });
+    fs.writeFileSync(path.join(vault, file), text);
+  };
+  const read = (file: string) => fs.readFileSync(path.join(vault, file), 'utf8');
+  const found = () => lintVault(vault).map((i) => `${i.category} ${i.severity} ${i.path}`);
+  const origin = `sources:\n  - resource: /assets/20260101-000000/processed/doc.md\n    title: doc.md\nassets:\n  - ${ASSET}\n`;
+  const goodSummary = `---\ntype: Summary\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\n${origin}---\n# Doc\nText.`;
+  const goodCard = '---\ntype: Concept\ntitle: Deep Learning\ntags: [a]\nconcepts: []\nsources:\n  - resource: /summaries/Doc.md\n    title: Doc\n---\n# Deep Learning\nText.';
+  const fix = (...targets: string[]) => lintWiki(vault, { fix: targets, pr: false });
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-lint-'));
+    vault = path.join(dir, 'vault');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(preflightModelCheck).mockClear();
+    vi.mocked(callAgenticModel).mockReset().mockImplementation(async (messages) => {
+      if (messages[0].content.startsWith('You write YAML frontmatter')) return 'tags: [new]\nconcepts: [Deep Learning]';
+      if (messages[0].content.includes('Base Summary Extraction Prompt')) return goodSummary;
+      return goodCard;
+    });
+    await initWiki(vault, { includeDefaults: true });
+    put(ASSET, 'raw');
+    put(SUMMARY, goodSummary);
+    put(CARD, goodCard);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('accepts a healthy vault', async () => {
+    expect(lintVault(vault)).toEqual([]);
+    expect(await lintWiki(vault)).toBe(0);
+  });
+
+  it('finds every kind of problem without a model and without changing files', async () => {
+    put(SUMMARY, `---\ntype: Summary\ntitle: Doc\nfindings: "a „b" c"\n${origin}---\n# Doc\nText.`);
+    put(CARD, '---\ntype: Concept\ntitle: Deep Learning\n---\n# Deep Learning\nText with **bold');
+    put('wiki/assets/20260102-000000/processed/lost.md', 'raw');
+    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom' }]);
+    const before = read(SUMMARY);
+    expect(found().sort()).toEqual([
+      `cutoff warning ${CARD}`,
+      `metadata error ${CARD}`,
+      'queued error wiki/collections/persons/Ada.md',
+      'unsummarized error wiki/assets/20260102-000000/processed/lost.md',
+      `yaml error ${SUMMARY}`,
+    ]);
+    expect(await lintWiki(vault)).toBe(4);
+    expect(read(SUMMARY)).toBe(before);
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    expect(preflightModelCheck).not.toHaveBeenCalled();
+  });
+
+  it('does not report an archived file that was replaced by a newer copy', () => {
+    put('wiki/assets/20250101-000000/processed/doc.md', 'old');
+    expect(lintVault(vault)).toEqual([]);
+  });
+
+  it('matches file names with umlauts in either Unicode form', () => {
+    fs.rmSync(path.join(vault, ASSET));
+    put('wiki/assets/20260101-000000/processed/Prüfung.md'.normalize('NFD'), 'raw');
+    put(SUMMARY, goodSummary.replaceAll('processed/doc.md', 'processed/Prüfung.md'.normalize('NFC')));
+    expect(lintVault(vault)).toEqual([]);
+  });
+
+  it('fixes quotes without a model', async () => {
+    put(SUMMARY, goodSummary.replace('tags: [a]', 'tags:\n  - "a „b" c"'));
+    expect(await fix('yaml')).toBe(0);
+    expect(parseFrontmatterFromString(read(SUMMARY)).tags).toEqual(['a „b" c']);
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    expect(preflightModelCheck).not.toHaveBeenCalled();
+  });
+
+  it('restores lost metadata, keeps text and sources, and compiles the missing cards', async () => {
+    put(SUMMARY, `---\ntype: Summary\ntitle: Doc\n${origin}---\n# Doc\nMy text.`);
+    fs.rmSync(path.join(vault, CARD));
+    expect(await fix('metadata')).toBe(0);
+    const fm = parseFrontmatterFromString(read(SUMMARY));
+    expect(fm).toMatchObject({ title: 'Doc', tags: ['new'], times: [], assets: [ASSET] });
+    expect(fm.sources[0].resource).toBe('/assets/20260101-000000/processed/doc.md');
+    expect(read(SUMMARY)).toContain('My text.');
+    expect(fs.existsSync(path.join(vault, CARD))).toBe(true);
+    expect(loadPendingEntities(vault)).toEqual([]);
+  });
+
+  it('fixes only the selected category or page', async () => {
+    const broken = '---\ntype: Concept\ntitle: T\n---\n# T\nText.';
+    put('wiki/collections/concepts/A.md', broken);
+    put('wiki/collections/concepts/B.md', broken);
+    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom' }]);
+    await fix('yaml');
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    await fix('wiki/collections/concepts/A.md');
+    expect(found()).toEqual(['metadata error wiki/collections/concepts/B.md', 'queued error wiki/collections/persons/Ada.md']);
+    await fix('all');
+    expect(found()).toEqual([]);
+  });
+
+  it('writes missing summaries without replacing one with the same title', async () => {
+    put('wiki/assets/20260102-000000/processed/other.md', 'raw');
+    expect(await fix('unsummarized')).toBe(0);
+    expect(read(SUMMARY)).toBe(goodSummary);
+    expect(read('wiki/summaries/Doc (2).md')).toContain('20260102-000000/processed/other.md');
+  });
+
+  it('rewrites cut-off pages, but not those with saved manual edits', async () => {
+    put(SUMMARY, goodSummary.replace('Text.', 'Text **cut'));
+    put(CARD, goodCard.replace('Text.', 'Text,'));
+    put('wiki/assets/overrides/20260101-000000/overrides.json', JSON.stringify([{ file: CARD, diff: 'x' }]));
+    await fix('cutoff');
+    expect(read(SUMMARY)).toContain('Text.');
+    expect(found()).toEqual([`cutoff warning ${CARD}`]);
+  });
+
+  it('leaves a page as it is if the model cannot fix it, and stops after a fixed number of calls', async () => {
+    const broken = `---\ntags: [x\n${origin}---\n# Doc\nText.`;
+    put(SUMMARY, broken);
+    vi.mocked(callAgenticModel).mockReset().mockResolvedValue('tags: [x');
+    expect(await fix('all')).toBe(1);
+    expect(read(SUMMARY)).toBe(broken);
+    expect(callAgenticModel).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects unknown targets', () => {
+    expect(() => createSelector(vault, ['yamls'])).toThrow("Unknown --fix target 'yamls'");
+    expect(() => createSelector(vault, [vault])).toThrow('goes before --fix');
+  });
+});
+
+describe('cutOffReason', () => {
+  it.each(['Done.', '- A list item', '| a | b |', '[Link](x.md)', 'text\n\n---', '```\ncode\n```', '[[Wiki Link]]'])('accepts %j', (t) =>
+    expect(cutOffReason(t)).toBeNull());
+  it.each(['', '## Related', '```\ncode', 'one, two,', 'see [Li', 'see [Link](x', 'a **bold', 'Wettbewerbs-'])('reports %j', (t) =>
+    expect(cutOffReason(t)).not.toBeNull());
+});
