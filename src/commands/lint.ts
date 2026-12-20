@@ -79,7 +79,7 @@ export async function lintWiki(wikiPath: string, options: LintOptions = {}): Pro
   const matches = createSelector(root, fix);
   const selected = (issue: LintIssue) => isFixable(issue) && matches(issue);
   return withRun(root, 'lint', { fix, pr: options.pr !== false, verbose: !!options.verbose }, (run) =>
-    withStopSignals(() => runFix(root, run, selected, options))
+    withStopSignals(() => runFix(root, run, selected, matches, options))
   );
 }
 
@@ -102,6 +102,22 @@ function printIssues(all: LintIssue[]): void {
   if (waiting > 0) {
     console.log(`Hint: ${waiting} entity card(s) are waiting to be compiled. The next \`mm sync\` does that, also with an empty inbox.`);
   }
+}
+
+/**
+ * After a fix only the problems named by the targets are listed, and only their errors count; the rest of
+ * the vault is counted in one line.
+ */
+function report(all: LintIssue[], matches: (issue: LintIssue) => boolean, ...after: (() => void)[]): number {
+  const named = all.filter((i) => i.severity !== 'hint' && matches(i));
+  if (named.length > 0) printIssues(named);
+  const others = all.filter((i) => i.severity !== 'hint' && !matches(i));
+  if (others.length > 0) {
+    const errors = countErrors(others);
+    console.log(`\nOther problems in the wiki: ${errors} error(s), ${others.length - errors} warning(s). Run \`mm lint\` to list them.`);
+  }
+  for (const step of after) step();
+  return countErrors(named);
 }
 
 /**
@@ -140,14 +156,13 @@ async function runFix(
   root: string,
   run: RunHandle,
   selected: (issue: LintIssue) => boolean,
+  /** Problems named by the targets, also those --fix cannot repair. Listed and counted at the end. */
+  matches: (issue: LintIssue) => boolean,
   options: LintOptions
 ): Promise<number> {
   const before = await lintVault(root);
   if (!before.some(selected)) {
-    printIssues(before);
-    log.info('Nothing to fix for this selection.');
-    run.skip('nothing_to_fix');
-    return countErrors(before);
+    return report(before, matches, () => log.info('Nothing to fix for this selection.'), () => run.skip('nothing_to_fix'));
   }
 
   const pr = options.pr !== false;
@@ -194,9 +209,7 @@ async function runFix(
       // Removes the branch again if nothing was committed
       if (gitKeepProgress(root, initialBranch, branchName)) gitCreatePR(root, branchName);
     }
-    printIssues(after);
-    log.info(`Lint fix complete: ${count(before)} selected problem(s) before, ${count(after)} left.`);
-    return countErrors(after);
+    return report(after, matches, () => log.info(`Lint fix complete: ${count(before)} selected problem(s) before, ${count(after)} left.`));
   } catch (err) {
     await awaitGitCommits();
     if (pr) {

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Node.js `>=22.18.0` is required, because page checks written in TypeScript run without a build step.
 - More invalid YAML frontmatter is fixed without a model call: missing spaces after a list dash or key, text with colons or quotes over several lines, values that start with Markdown, and wrong indentation in block scalars.
+- `mm lint --fix` lists only the problems named by its targets, and its exit code counts only their errors. Other problems of the wiki are counted in one line.
 - `mm lint` shows cards that the next `sync` compiles as a hint instead of errors, and `--fix all` leaves them to `sync`. `--fix queued` still compiles them.
 
 ## [0.9.0] - 2026-12-20

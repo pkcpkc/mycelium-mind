@@ -120,6 +120,8 @@ When a summary is fixed, entity cards that were never compiled from it are compi
 | `--no-pr` | With `--fix`: do not create a branch, commit, push or open a pull request. |
 | `-v, --verbose` | Print assembled LLM prompts to standard output. |
 
+After a fix, only the problems named by the targets are listed, and the exit code counts only their errors, also those `--fix` cannot repair. Other problems of the wiki are counted in one line.
+
 Put the wiki path before `--fix`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff` and `checks`), and never rewrites the text of pages with edits saved by `mm overrides`.
 
 ```bash

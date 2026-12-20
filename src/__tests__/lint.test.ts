@@ -116,7 +116,11 @@ describe('mm lint', () => {
     addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom', attempts: 3 }]);
     await fix('yaml');
     expect(callAgenticModel).not.toHaveBeenCalled();
-    await fix('wiki/collections/concepts/A.md');
+    vi.mocked(console.log).mockClear();
+    expect(await fix('wiki/collections/concepts/A.md')).toBe(0);
+    const output = vi.mocked(console.log).mock.calls.flat().join('\n');
+    expect(output).not.toContain('concepts/B.md');
+    expect(output).toContain('Other problems in the wiki: 2 error(s), 0 warning(s).');
     expect((await found())).toEqual(['metadata error wiki/collections/concepts/B.md', 'queued error wiki/collections/persons/Ada.md']);
     await fix('all');
     expect((await found())).toEqual([]);
