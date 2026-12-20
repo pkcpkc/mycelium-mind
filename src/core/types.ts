@@ -108,6 +108,9 @@ export interface WikiConfig {
   overviews?: {
     script_timeout_ms?: number;
   };
+  checks?: {
+    max_redos?: number;
+  };
   rag?: {
     transport?: 'stdio' | 'sse';
     host?: string;

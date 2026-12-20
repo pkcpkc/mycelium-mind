@@ -8,7 +8,7 @@ Welcome! This guide outlines the development environment, tooling, and model con
 
 ### Node.js
 
-Node.js `>=22.12.0` is required (declared in `engines` in `package.json`). Use any installed Node.js that satisfies it:
+Node.js `>=22.18.0` is required (declared in `engines` in `package.json`). Use any installed Node.js that satisfies it:
 
 ```bash
 npm run build

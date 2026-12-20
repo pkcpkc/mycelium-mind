@@ -27,6 +27,7 @@ import {
 import { addPendingEntities, loadPendingEntities, retryPendingEntities, savePendingEntities, toPendingFailures } from '../core/pending-entities.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, pageExisted, setRunBaseline, toVaultPath, RunHandle } from '../core/hooks.js';
+import { checkAndWarn } from '../core/checks.js';
 import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
@@ -311,12 +312,13 @@ async function runResync(
               mdFiles,
               absolutePath
             );
-            const { frontmatter, fullMarkdown, frontmatterRepaired } = await synthesizeSummary(
+            const { frontmatter, fullMarkdown, frontmatterRepaired, checks } = await synthesizeSummary(
               extracted.rawText,
               extracted.companionMetadata,
               baseName,
               summaryPrompt,
-              extracted.referencedAssets
+              extracted.referencedAssets,
+              absolutePath
             );
 
             const summaryFilename = toSafeFilename(frontmatter.title);
@@ -332,6 +334,7 @@ async function runResync(
               activeSchemas: schemasToCompile,
               schemaTemplates,
               frontmatterRepaired,
+              checks,
               durationMs: Date.now() - summaryStartTime,
             });
             summaryItem = { summaryPath, frontmatter };
@@ -395,6 +398,7 @@ async function runResync(
         try {
           recreatedContent = await applyDiffWithLLM(originalContent, override.diff, override.file);
           fs.writeFileSync(fullFilePath, recreatedContent, 'utf8');
+          await checkAndWarn(absolutePath, override.file, recreatedContent);
           await queuedGitCommit(fullFilePath, `Re-applied override for ${path.basename(override.file)}`);
 
           const originalFm = parseFrontmatterFromString(originalContent);

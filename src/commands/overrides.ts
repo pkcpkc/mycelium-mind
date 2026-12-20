@@ -27,6 +27,7 @@ import {
 import { addPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
 import { SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, toVaultPath, RunHandle } from '../core/hooks.js';
+import { checkAndWarn } from '../core/checks.js';
 import { trackWork } from '../utils/heartbeat.js';
 import { logger } from '../utils/logger.js';
 
@@ -236,6 +237,7 @@ async function runOverrides(
 
     // Write recreated content back to disk
     fs.writeFileSync(fullFilePath, recreatedContent, 'utf8');
+    await checkAndWarn(absolutePath, file, recreatedContent);
     // Record only applied overrides, so failed or skipped attempts don't create snapshots
     overridesList.push({
       file,

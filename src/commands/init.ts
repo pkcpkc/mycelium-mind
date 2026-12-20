@@ -11,6 +11,7 @@ const assetsBaseDir = useCompiled ? compiledAssetsPath : path.join(projectRootDi
 const configAssetsDir = path.join(assetsBaseDir, 'config');
 const publishAssetsDir = path.join(assetsBaseDir, 'publish');
 const summaryAssetsDir = path.join(assetsBaseDir, 'summary');
+const checksAssetsDir = path.join(assetsBaseDir, 'checks');
 
 import { copyCollection, copyOverview, defaultLibPath } from './library.js';
 import { logger } from '../utils/logger.js';
@@ -35,6 +36,7 @@ export async function initWiki(
     path.join(absolutePath, 'config', 'summary'),
     path.join(absolutePath, 'plugins', 'collections'),
     path.join(absolutePath, 'plugins', 'overviews'),
+    path.join(absolutePath, 'plugins', 'checks'),
     path.join(absolutePath, 'wiki', 'assets'),
     path.join(absolutePath, 'wiki', 'collections'),
     path.join(absolutePath, 'wiki', 'summaries'),
@@ -65,6 +67,9 @@ export async function initWiki(
   writeFile(path.join(absolutePath, 'config', 'config.yml'), configContent);
   writeFile(path.join(absolutePath, 'config', 'summary', 'schema.yml'), summarySchemaContent);
   writeFile(path.join(absolutePath, 'config', 'summary', 'prompt.md'), summaryPromptContent);
+
+  // Owned by the engine, so existing vaults get updates too
+  fs.copyFileSync(path.join(checksAssetsDir, 'types.d.ts'), path.join(absolutePath, 'plugins', 'checks', 'types.d.ts'));
 
   // 3. Optional default library templates setup
   if (includeDefaults) {

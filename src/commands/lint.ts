@@ -5,6 +5,7 @@ import {
   cardSchema,
   collectEntityNames,
   emitEntityEvent,
+  ensureValidFrontmatter,
   emitSummaryEvent,
   filterCompanionFiles,
   loadCollectionSchemaTemplates,
@@ -14,23 +15,25 @@ import {
   synthesizeSummary,
 } from '../core/compiler-engine.js';
 import { emitEvent, RunHandle, withRun } from '../core/hooks.js';
+import { checkAndRedo, CheckResult, countRedo, loadCheck, loadMaxRedos, runCheck } from '../core/checks.js';
 import { loadArchivedAsset } from '../core/asset-extractor.js';
 import {
   LINT_CATEGORIES,
   LintCategory,
   LintIssue,
+  isFixable,
   lintVault,
   loadPageSchema,
   normalizePath,
   summaryAssets,
 } from '../core/lint.js';
-import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath } from '../core/okf.js';
+import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from '../core/okf.js';
 import { addPendingEntities, loadPendingEntities, pendingEntitiesPath, pendingKey, retryPendingEntities } from '../core/pending-entities.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { parseYamlMapping, repairYamlLocally } from '../core/yaml-repair.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
-import { fromSafeFilename, parseFrontmatterFromString, toSafeFilename } from '../utils/fs-utils.js';
+import { cleanMarkdownResponse, fromSafeFilename, parseFrontmatterFromString, toSafeFilename } from '../utils/fs-utils.js';
 import {
   clearEngineWrites,
   createGitCommitQueue,
@@ -45,7 +48,7 @@ import {
 } from '../utils/git.js';
 import { trackWork } from '../utils/heartbeat.js';
 import { logger } from '../utils/logger.js';
-import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
+import { callAgenticModel, isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { overviewsWiki } from './overviews.js';
 
@@ -68,12 +71,13 @@ export async function lintWiki(wikiPath: string, options: LintOptions = {}): Pro
   const { fix } = options;
 
   if (!fix) {
-    const issues = lintVault(root);
+    const issues = await lintVault(root);
     printIssues(issues);
     return countErrors(issues);
   }
 
-  const selected = createSelector(root, fix);
+  const matches = createSelector(root, fix);
+  const selected = (issue: LintIssue) => isFixable(issue) && matches(issue);
   return withRun(root, 'lint', { fix, pr: options.pr !== false, verbose: !!options.verbose }, (run) =>
     withStopSignals(() => runFix(root, run, selected, options))
   );
@@ -94,7 +98,7 @@ function printIssues(all: LintIssue[]): void {
   console.log(
     issues.length === 0 ? 'No problems found.' : `\n${errors} error(s), ${issues.length - errors} warning(s).`
   );
-  if (issues.length > 0) console.log('Fix them with `mm lint [wiki-path] --fix all`, or name categories or page paths instead of `all`.');
+  if (issues.some(isFixable)) console.log('Fix them with `mm lint [wiki-path] --fix all`, or name categories or page paths instead of `all`.');
   if (waiting > 0) {
     console.log(`Hint: ${waiting} entity card(s) are waiting to be compiled. The next \`mm sync\` does that, also with an empty inbox.`);
   }
@@ -138,7 +142,7 @@ async function runFix(
   selected: (issue: LintIssue) => boolean,
   options: LintOptions
 ): Promise<number> {
-  const before = lintVault(root);
+  const before = await lintVault(root);
   if (!before.some(selected)) {
     printIssues(before);
     log.info('Nothing to fix for this selection.');
@@ -155,7 +159,7 @@ async function runFix(
     // Not a git repository
   }
   const skipEdited = (issue: LintIssue) => {
-    if (!edited.has(normalizePath(issue.path)) || !(pr || issue.category === 'cutoff')) return false;
+    if (!edited.has(normalizePath(issue.path)) || !(pr || ['cutoff', 'checks'].includes(issue.category))) return false;
     log.warn(`Skipping ${issue.path}: it has uncommitted changes. Commit them or run \`mm overrides\` first.`);
     return true;
   };
@@ -180,7 +184,7 @@ async function runFix(
       await overviewsWiki(root, undefined, { verbose: options.verbose });
       enableGitCommits(pr);
     }
-    const after = lintVault(root);
+    const after = await lintVault(root);
     const count = (issues: LintIssue[]) => issues.filter(selected).length;
     run.setResult({ problems_before: count(before), problems_after: count(after), errors: countErrors(after) });
 
@@ -244,7 +248,7 @@ async function fixIssues(
     );
     if (cards.length > 0) trackEngineWrite(pendingEntitiesPath(root));
   };
-  const summaryFixed = (page: string, existed: boolean, startedAt: number, usedModel: boolean) => {
+  const summaryFixed = (page: string, existed: boolean, startedAt: number, usedModel: boolean, checks?: CheckResult) => {
     const frontmatter = parseFrontmatterFromString(fs.readFileSync(path.join(root, page), 'utf8')) as SummaryFrontmatter;
     const resource = normalizePath(toBundlePath(page));
     const cards = Object.entries(collectEntityNames(frontmatter, activeSchemas, schemaTemplates)).flatMap(([collection, names]) =>
@@ -263,20 +267,52 @@ async function fixIssues(
       activeSchemas,
       schemaTemplates,
       frontmatterRepaired: usedModel,
+      checks,
       durationMs: Date.now() - startedAt,
     });
   };
-  const cardFixed = (page: string, collection: string, content: string, startedAt: number) =>
+  const cardFixed = (page: string, collection: string, content: string, startedAt: number, checks?: CheckResult) =>
     emitEntityEvent({
       schemaName: collection,
       entityName: parseFrontmatterFromString(content).title || fromSafeFilename(page),
-      result: { entityPath: path.join(root, page), compiledText: content, created: false, batches: 0 },
+      result: { entityPath: path.join(root, page), compiledText: content, created: false, batches: 0, checks },
       sourceSummaries: readSources(content).map((s) => path.join(root, 'wiki', s.resource)),
       durationMs: Date.now() - startedAt,
     });
 
+  /** Puts a page together again. Title, sources and other engine fields never come from the model. */
+  const buildPage = (page: string, content: string, fm: Record<string, any>, body: string, keep: { title?: string; status?: string }) => {
+    const collection = collectionOf(page);
+    const matchesFile = typeof fm.title === 'string' && normalizePath(toSafeFilename(fm.title)) === normalizePath(path.basename(page));
+    const title = keep.title || (matchesFile ? fm.title : fromSafeFilename(page));
+    const sources = readSources(content);
+    const assets = summaryAssets(content);
+    const { sources: _sources, assets: _assets, ...rest } = fm;
+    if (collection) {
+      const text = `---\n${YAML.stringify({ ...rest, title })}---\n${body}`;
+      return finalizeEntityCard(text, { entityName: title, schemaName: collection, sources });
+    }
+    const result = {
+      ...rest,
+      type: 'Summary',
+      title,
+      generated: { by: agentActor(), at: okfTimestamp() },
+      status: keep.status ?? 'stable',
+      ...(sources.length > 0 ? { sources } : {}),
+      ...(assets.length > 0 ? { assets } : {}),
+    };
+    return `---\n${YAML.stringify(result)}---\n${body}`;
+  };
+  /** Schema or prompt that describes the frontmatter of a page. */
+  const instructionsFor = (page: string): string | undefined => {
+    const collection = collectionOf(page);
+    if (!collection) return summaryPrompt;
+    const template = schemaTemplates[collection];
+    return template ? cardSchema(template, fromSafeFilename(page), okfTimestamp()) : undefined;
+  };
+
   // 1. Invalid YAML that can be fixed in code
-  for (const issue of lintVault(root).filter((i) => i.category === 'yaml' && selected(i))) {
+  for (const issue of (await lintVault(root)).filter((i) => i.category === 'yaml' && selected(i))) {
     const content = fs.readFileSync(path.join(root, issue.path), 'utf8');
     const { yaml, body } = splitFrontmatter(content);
     const repaired = yaml === null ? null : repairYamlLocally(yaml);
@@ -289,7 +325,7 @@ async function fixIssues(
     else summaryFixed(issue.path, true, Date.now(), false);
   }
 
-  const issues = lintVault(root).filter(selected);
+  const issues = (await lintVault(root)).filter(selected);
   const byCategory = (...categories: LintCategory[]) => issues.filter((i) => categories.includes(i.category));
   for (const issue of byCategory('queued')) {
     for (const entry of loadPendingEntities(root)) {
@@ -327,9 +363,6 @@ async function fixIssues(
     const full = path.join(root, issue.path);
     const content = fs.readFileSync(full, 'utf8');
     const collection = collectionOf(issue.path);
-    const title = fromSafeFilename(issue.path);
-    const template = collection ? schemaTemplates[collection] : undefined;
-    const instructions = collection ? template && cardSchema(template, title, okfTimestamp()) : summaryPrompt;
 
     let existing: Record<string, any> = {};
     let { yaml, body } = splitModelPage(content);
@@ -338,7 +371,7 @@ async function fixIssues(
       body = splitFrontmatter(content).body;
       yaml = null;
     }
-    const { frontmatter } = await recoverFrontmatter(yaml, body, { label: issue.path, instructions: instructions ?? undefined });
+    const { frontmatter } = await recoverFrontmatter(yaml, body, { label: issue.path, instructions: instructionsFor(issue.path) });
     if (fs.readFileSync(full, 'utf8') !== content) throw new Error('The page was changed in the meantime');
 
     const known = Object.fromEntries(Object.entries(existing).filter(([, value]) => value !== null));
@@ -347,21 +380,7 @@ async function fixIssues(
     const schema = loadPageSchema(root, collection);
     for (const key of new Set([...schema.requiredLists, 'tags'])) fm[key] ??= [];
 
-    // Sources are kept by the engine, never taken from the model
-    const sources = readSources(content);
-    delete fm.sources;
-    let fixed: string;
-    if (collection) {
-      fixed = finalizeEntityCard(`---\n${YAML.stringify(fm)}---\n${body}`, { entityName: title, schemaName: collection, sources });
-    } else {
-      const assets = summaryAssets(content);
-      delete fm.assets;
-      Object.assign(fm, { type: 'Summary', title: existing.title || title, generated: { by: agentActor(), at: okfTimestamp() } });
-      fm.status = existing.status ?? 'stable';
-      if (sources.length > 0) fm.sources = sources;
-      if (assets.length > 0) fm.assets = assets;
-      fixed = `---\n${YAML.stringify(fm)}---\n${body}`;
-    }
+    const fixed = buildPage(issue.path, content, fm, body, existing);
     await write(issue.path, fixed, `Repaired frontmatter: ${path.basename(issue.path)}`);
     if (collection) cardFixed(issue.path, collection, fixed, startedAt);
     else summaryFixed(issue.path, true, startedAt, true);
@@ -377,17 +396,17 @@ async function fixIssues(
     const paths = { processedPath, sourcesPath: path.join(root, 'wiki', 'assets', dateFolder, 'sources'), dateFolder };
     const extracted = await loadArchivedAsset(file, paths, mdFiles, root);
     const baseName = path.basename(file, path.extname(file));
-    return synthesizeSummary(extracted.rawText, extracted.companionMetadata, baseName, summaryPrompt, extracted.referencedAssets);
+    return synthesizeSummary(extracted.rawText, extracted.companionMetadata, baseName, summaryPrompt, extracted.referencedAssets, root);
   };
   await runAll(byCategory('unsummarized'), 'summaries', async (issue) => {
     const startedAt = Date.now();
-    const { frontmatter, fullMarkdown, frontmatterRepaired } = await summarize(issue.path);
+    const { frontmatter, fullMarkdown, frontmatterRepaired, checks } = await summarize(issue.path);
     // Another file may have a summary with the same title
     const base = toSafeFilename(String(frontmatter.title)).slice(0, -3);
     let page = `wiki/summaries/${base}.md`;
     for (let n = 2; fs.existsSync(path.join(root, page)); n++) page = `wiki/summaries/${base} (${n}).md`;
     await write(page, fullMarkdown, `Added summary for ${frontmatter.title}`);
-    summaryFixed(page, false, startedAt, frontmatterRepaired);
+    summaryFixed(page, false, startedAt, frontmatterRepaired, checks);
   });
 
   const overridden = overriddenPages(root);
@@ -402,15 +421,60 @@ async function fixIssues(
     const content = fs.readFileSync(full, 'utf8');
     const asset = summaryAssets(content).find((a) => a.includes('/processed/'));
     if (!asset) throw new Error('The summary does not name the file it was made from');
-    const { frontmatter, bodyContent, frontmatterRepaired } = await summarize(asset);
+    const { frontmatter, bodyContent, frontmatterRepaired, checks } = await summarize(asset);
     if (fs.readFileSync(full, 'utf8') !== content) throw new Error('The page was changed in the meantime');
     // Links use the file name, so the title stays
     const title = parseFrontmatterFromString(content).title || fromSafeFilename(issue.path);
     await write(issue.path, `---\n${YAML.stringify({ ...frontmatter, title })}---\n${bodyContent}`, `Rewrote summary: ${title}`);
-    summaryFixed(issue.path, true, startedAt, frontmatterRepaired);
+    summaryFixed(issue.path, true, startedAt, frontmatterRepaired, checks);
   });
 
-  // 4. Compile cards: cut-off ones from all their summaries, queued ones, and those of repaired summaries
+  // 4. Pages that fail a check are corrected in place; summaries first, because cards are compiled from them
+  const correct = async (issue: LintIssue) => {
+    const startedAt = Date.now();
+    const full = path.join(root, issue.path);
+    const content = fs.readFileSync(full, 'utf8');
+    const collection = collectionOf(issue.path);
+    const check = await loadCheck(root, collection);
+    if (!check) return;
+    const failed = countRedo(await runCheck(check, { path: issue.path, collection, text: content }));
+    // An earlier step may have fixed it already
+    if (failed === 0) return;
+
+    const existing = parseYamlMapping(splitFrontmatter(content).yaml!);
+    const words = (text: string) => splitFrontmatter(text).body.split(/\s+/).filter(Boolean).length;
+    const { page, result } = await checkAndRedo({
+      root,
+      collection,
+      path: issue.path,
+      page: { text: content },
+      maxRedos: Math.max(1, loadMaxRedos(root)),
+      redo: async (instruction, current) => {
+        const answer = cleanMarkdownResponse(await callAgenticModel([
+          { role: 'system', content: 'You correct existing wiki pages. Return the complete markdown page with its YAML frontmatter, without code block wraps or explanations.' },
+          { role: 'user', content: `${withoutFrontmatterFields(current.text, ['sources', 'assets', 'generated'])}\n\n---\n\n${instruction}` },
+        ]));
+        const valid = await ensureValidFrontmatter(answer, { label: issue.path, instructions: instructionsFor(issue.path) });
+        if (words(valid) < words(content) / 2) throw new Error('The model returned a much shorter page');
+        const { yaml, body } = splitFrontmatter(valid);
+        return { text: buildPage(issue.path, content, parseYamlMapping(yaml!), body, existing) };
+      },
+    });
+    if (countRedo(result.findings) >= failed) throw new Error('It still fails its check, so the page was not changed');
+    if (fs.readFileSync(full, 'utf8') !== content) throw new Error('The page was changed in the meantime');
+    await write(issue.path, page.text, `Corrected after a failed check: ${path.basename(issue.path)}`);
+    if (collection) cardFixed(issue.path, collection, page.text, startedAt, result);
+    else summaryFixed(issue.path, true, startedAt, false, result);
+  };
+  // A page can fail several checks, but is corrected in one go
+  const failing = [...new Map(byCategory('checks').map((i) => [i.path, i])).values()].filter((issue) => {
+    if (!overridden.has(normalizePath(issue.path))) return true;
+    log.warn(`Skipping ${issue.path}: correcting it could drop your manual edits (mm overrides). Please correct it by hand.`);
+    return false;
+  });
+  await runAll(failing.filter((i) => !collectionOf(i.path)), 'checks', correct);
+
+  // 5. Compile cards: cut-off ones from all their summaries, queued ones, and those of repaired summaries
   for (const issue of cutOff) {
     const collection = collectionOf(issue.path);
     if (!collection) continue;
@@ -442,6 +506,8 @@ async function fixIssues(
     });
     if (Object.values(stats.entitiesSuccess).some((n) => n > 0)) changed = true;
   }
+  // Cards compiled above may pass now
+  await runAll(failing.filter((i) => collectionOf(i.path)), 'checks', correct);
   return changed;
 }
 

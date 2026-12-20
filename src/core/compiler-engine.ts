@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import YAML from 'yaml';
-import { callAgenticModel, isNonRecoverableError } from '../utils/openai-api.js';
+import { callAgenticModel, isNonRecoverableError, Message } from '../utils/openai-api.js';
 import {
   toSafeFilename,
   cleanMarkdownResponse
@@ -14,6 +14,7 @@ import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
 import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
 import { parseYamlMapping, repairYamlLocally } from './yaml-repair.js';
+import { checkAndRedo, CheckResult } from './checks.js';
 import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
@@ -242,45 +243,68 @@ export async function synthesizeSummary(
   companionMetadata: string | undefined,
   baseName: string,
   summaryPrompt: string,
-  referencedAssets: string[]
-): Promise<{ frontmatter: SummaryFrontmatter; bodyContent: string; fullMarkdown: string; frontmatterRepaired: boolean }> {
+  referencedAssets: string[],
+  /** Vault whose check for summaries is applied. Unset: no check. */
+  absoluteWikiRoot?: string
+): Promise<{
+  frontmatter: SummaryFrontmatter;
+  bodyContent: string;
+  fullMarkdown: string;
+  frontmatterRepaired: boolean;
+  checks: CheckResult;
+}> {
   const combinedInput = companionMetadata
     ? `Companion Metadata Context:\n${companionMetadata}\n\nSource Content:\n${rawText}`
     : rawText;
-
-  const rawLlmResponse = await callAgenticModel([
+  const messages: Message[] = [
     { role: 'system', content: summaryPrompt },
     { role: 'user', content: combinedInput },
-  ]);
+  ];
 
-  const summaryText = cleanMarkdownResponse(rawLlmResponse);
+  const toPage = async (answer: string) => {
+    const { yaml, body: bodyContent } = splitModelPage(cleanMarkdownResponse(answer));
+    const { frontmatter, usedModel: frontmatterRepaired } = await recoverFrontmatter(yaml, bodyContent, {
+      label: baseName,
+      instructions: summaryPrompt,
+    });
 
-  const { yaml, body: bodyContent } = splitModelPage(summaryText);
-  const { frontmatter, usedModel: frontmatterRepaired } = await recoverFrontmatter(yaml, bodyContent, {
-    label: baseName,
-    instructions: summaryPrompt,
-  });
-
-  frontmatter.type = 'Summary';
-  frontmatter.title = frontmatter.title || baseName;
-  frontmatter.generated = {
-    by: agentActor(),
-    at: okfTimestamp(),
+    frontmatter.type = 'Summary';
+    frontmatter.title = frontmatter.title || baseName;
+    frontmatter.generated = {
+      by: agentActor(),
+      at: okfTimestamp(),
+    };
+    frontmatter.status = 'stable';
+    frontmatter.sources = referencedAssets.map(asset => ({
+      resource: toBundlePath(asset),
+      title: path.basename(asset),
+    }));
+    frontmatter.assets = referencedAssets;
+    const text = `---\n${YAML.stringify(frontmatter)}---\n${bodyContent}`;
+    return { answer, frontmatter: frontmatter as SummaryFrontmatter, bodyContent, text, frontmatterRepaired };
   };
-  frontmatter.status = 'stable';
-  frontmatter.sources = referencedAssets.map(asset => ({
-    resource: toBundlePath(asset),
-    title: path.basename(asset),
-  }));
-  frontmatter.assets = referencedAssets;
 
-  const fullMarkdown = `---\n${YAML.stringify(frontmatter)}---\n${bodyContent}`;
+  let page = await toPage(await callAgenticModel(messages));
+  let checks: CheckResult = { findings: [], redos: 0 };
+  if (absoluteWikiRoot) {
+    ({ page, result: checks } = await checkAndRedo({
+      root: absoluteWikiRoot,
+      path: `wiki/summaries/${toSafeFilename(String(page.frontmatter.title))}`,
+      page,
+      redo: async (instruction, current) => toPage(await callAgenticModel([
+        ...messages,
+        { role: 'assistant', content: current.answer },
+        { role: 'user', content: instruction },
+      ])),
+    }));
+  }
 
   return {
-    frontmatter: frontmatter as SummaryFrontmatter,
-    bodyContent,
-    fullMarkdown,
-    frontmatterRepaired,
+    frontmatter: page.frontmatter,
+    bodyContent: page.bodyContent,
+    fullMarkdown: page.text,
+    frontmatterRepaired: page.frontmatterRepaired,
+    checks,
   };
 }
 
@@ -414,6 +438,7 @@ export function emitSummaryEvent(options: {
   activeSchemas: string[];
   schemaTemplates: Record<string, SchemaTemplateInfo | null>;
   frontmatterRepaired?: boolean;
+  checks?: CheckResult;
   durationMs: number;
 }): void {
   const { summaryPath, frontmatter, existed, activeSchemas, schemaTemplates } = options;
@@ -427,6 +452,7 @@ export function emitSummaryEvent(options: {
     generated: frontmatter.generated ?? null,
     entities: collectEntityNames(frontmatter, activeSchemas, schemaTemplates),
     frontmatter_repaired: !!options.frontmatterRepaired,
+    checks: options.checks ?? { findings: [], redos: 0 },
     duration_ms: options.durationMs,
   });
 }
@@ -437,7 +463,7 @@ export function emitSummaryEvent(options: {
 export function emitEntityEvent(options: {
   schemaName: string;
   entityName: string;
-  result: { entityPath: string; compiledText: string; created: boolean; batches: number };
+  result: CompiledCard;
   sourceSummaries: string[];
   durationMs: number;
 }): void {
@@ -454,6 +480,7 @@ export function emitEntityEvent(options: {
     source_summaries: options.sourceSummaries.map(toVaultPath),
     sources_count: options.sourceSummaries.length,
     llm_batches: result.batches,
+    checks: result.checks ?? { findings: [], redos: 0 },
     duration_ms: options.durationMs,
   });
 }
@@ -584,6 +611,7 @@ export interface CompiledCard {
   compiledText: string;
   created: boolean;
   batches: number;
+  checks?: CheckResult;
 }
 
 /**
@@ -615,6 +643,7 @@ async function compileCard(options: CompileCardOptions, setStep: (step: string) 
   }
 
   let finalCompiledText = '';
+  let checks: CheckResult | undefined;
 
   for (const [batchIdx, batch] of sourceBatches.entries()) {
     if (sourceBatches.length > 1) setStep(`part ${batchIdx + 1}/${sourceBatches.length}`);
@@ -659,11 +688,29 @@ async function compileCard(options: CompileCardOptions, setStep: (step: string) 
 Adhere strictly to the schema specification, link normalization rules, and target markdown structure.`;
 
     const label = `${schemaName}/${entityName}`;
-    const ask = (content: string, options?: { retryTruncated: boolean }) =>
-      callAgenticModel([{ role: 'system', content: systemInstructions }, { role: 'user', content }], options);
+    let messages: Message[] = [];
+    const ask = (content: string, options?: { retryTruncated: boolean }) => {
+      messages = [{ role: 'system', content: systemInstructions }, { role: 'user', content }];
+      return callAgenticModel(messages, options);
+    };
+    const batchSourcePaths = batch.length > 0 ? batch.map(s => s.summaryPath) : (options.sourcePaths || []);
+    const sourceRefs: SourceReference[] = batchSourcePaths.map(p => ({
+      resource: toBundlePath(path.relative(wikiDir, p)),
+      title: path.basename(p, '.md'),
+    }));
+    const toCard = async (response: string) => {
+      const answer = await ensureValidFrontmatter(cleanMarkdownResponse(response), { label, instructions: evaluatedSchema });
+      const text = finalizeEntityCard(answer, {
+        entityName,
+        schemaName,
+        sources: [...readSources(existingContent), ...sourceRefs],
+        at: timestamp,
+      });
+      return { answer, text };
+    };
 
-    let rawResponse: string;
     try {
+      let rawResponse: string;
       try {
         rawResponse = await ask(prompt, { retryTruncated: false });
       } catch (e: any) {
@@ -673,28 +720,32 @@ Adhere strictly to the schema specification, link normalization rules, and targe
         log.warn(`The answer for ${label} was cut off at the output token limit. Trying again with a limit of ${target} words...`);
         rawResponse = await ask(basePrompt + lengthInstruction(existingContent, target, true));
       }
-      rawResponse = await ensureValidFrontmatter(cleanMarkdownResponse(rawResponse), { label, instructions: evaluatedSchema });
+      let card = await toCard(rawResponse);
+      // Earlier parts are input for the next one, so only the finished card is checked
+      if (batchIdx === sourceBatches.length - 1) {
+        ({ page: card, result: checks } = await checkAndRedo({
+          root: absoluteWikiRoot,
+          collection: schemaName,
+          path: `wiki/collections/${schemaName}/${entityFilename}`,
+          page: card,
+          redo: async (instruction, current) => toCard(await callAgenticModel([
+            ...messages,
+            { role: 'assistant', content: current.answer },
+            { role: 'user', content: instruction },
+          ])),
+        }));
+      }
+      finalCompiledText = card.text;
     } catch (e: any) {
       // Earlier batches are already merged into the card; only the rest needs a retry
       e.remainingSources = sourceBatches.slice(batchIdx).flat();
       throw e;
     }
-    const batchSourcePaths = batch.length > 0 ? batch.map(s => s.summaryPath) : (options.sourcePaths || []);
-    const sourceRefs: SourceReference[] = batchSourcePaths.map(p => ({
-      resource: toBundlePath(path.relative(wikiDir, p)),
-      title: path.basename(p, '.md'),
-    }));
-    finalCompiledText = finalizeEntityCard(rawResponse, {
-      entityName,
-      schemaName,
-      sources: [...readSources(existingContent), ...sourceRefs],
-      at: timestamp,
-    });
     fs.writeFileSync(entityPath, finalCompiledText, 'utf8');
     trackEngineWrite(entityPath);
   }
 
-  return { entityPath, compiledText: finalCompiledText, created, batches: sourceBatches.length };
+  return { entityPath, compiledText: finalCompiledText, created, batches: sourceBatches.length, checks };
 }
 
 /**

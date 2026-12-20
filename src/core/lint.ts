@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { toSafeFilename } from '../utils/fs-utils.js';
 import { parseSchema } from '../utils/schema-parser.js';
+import { Check, loadCheck, runCheck, validateChecks } from './checks.js';
 import { filterCompanionFiles } from './compiler-engine.js';
 import { readSources, splitFrontmatter } from './okf.js';
 import { isRetryable, loadPendingEntities } from './pending-entities.js';
@@ -13,6 +14,7 @@ import { parseYamlMapping } from './yaml-repair.js';
 export const LINT_CATEGORIES = {
   yaml: 'Frontmatter is missing or not valid YAML',
   metadata: 'Frontmatter fields are missing',
+  checks: 'Page fails a check in plugins/checks',
   cutoff: 'Text looks cut off (a guess)',
   queued: 'Entity card failed to compile',
   unsummarized: 'Archived file has no summary',
@@ -24,7 +26,7 @@ export interface LintIssue {
   category: LintCategory;
   /** Only errors make `mm lint` fail. A hint is work the next `mm sync` does anyway. */
   severity: 'error' | 'warning' | 'hint';
-  /** Vault-relative path of the page, or of the archived file for `unsummarized`. */
+  /** Vault-relative path of the page, of the archived file for `unsummarized`, or of a broken check file. */
   path: string;
   message: string;
 }
@@ -179,9 +181,15 @@ function lintPage(page: WikiPage, content: string, schema: PageSchema): LintIssu
   return issues;
 }
 
+/** Whether `mm lint --fix` can do something about a problem. */
+export function isFixable(issue: LintIssue): boolean {
+  return issue.category !== 'checks' || (issue.severity === 'error' && issue.path.startsWith('wiki/'));
+}
+
 /** Checks all summaries, entity cards, queued cards and archived files of a vault. */
-export function lintVault(root: string): LintIssue[] {
-  const issues: LintIssue[] = [];
+export async function lintVault(root: string): Promise<LintIssue[]> {
+  const issues: LintIssue[] = (await validateChecks(root)).map((p) => ({ category: 'checks', ...p }));
+  const checks = new Map<string | undefined, Check | null>();
   const schemas = new Map<string | undefined, PageSchema>();
   const summaries: string[] = [];
   for (const page of listPages(root)) {
@@ -189,6 +197,13 @@ export function lintVault(root: string): LintIssue[] {
     if (!page.collection) summaries.push(content);
     if (!schemas.has(page.collection)) schemas.set(page.collection, loadPageSchema(root, page.collection));
     issues.push(...lintPage(page, content, schemas.get(page.collection)!));
+    // A check that cannot be loaded is already reported above
+    if (!checks.has(page.collection)) checks.set(page.collection, await loadCheck(root, page.collection).catch(() => null));
+    const check = checks.get(page.collection);
+    if (!check) continue;
+    for (const { level, message } of await runCheck(check, { path: page.path, collection: page.collection, text: content })) {
+      issues.push({ category: 'checks', severity: level === 'redo' ? 'error' : 'warning', path: page.path, message });
+    }
   }
   for (const entry of loadPendingEntities(root)) {
     issues.push({

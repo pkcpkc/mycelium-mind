@@ -198,11 +198,13 @@ Every command starts with `run.started` and ends with exactly one of `run.comple
 | Event | `data` fields |
 |---|---|
 | `asset.archived` | `inbox_file`, `extension`, `size_bytes`, `sha256`, `extractor`, `companion_file`, `archived[]` (copies under `wiki/assets/<date>/`) |
-| `summary.created` / `summary.updated` | `path`, `title`, `status`, `tags[]`, `sources[]`, `assets[]`, `generated` (`{by, at}`), `entities`, `frontmatter_repaired`, `duration_ms` |
+| `summary.created` / `summary.updated` | `path`, `title`, `status`, `tags[]`, `sources[]`, `assets[]`, `generated` (`{by, at}`), `entities`, `frontmatter_repaired`, `checks`, `duration_ms` |
 | `summary.failed` | `inbox_file` (sync) or `asset` (resync; in `lint` the page or archived file), `error` |
-| `entity.created` / `entity.updated` | `collection`, `name`, `path`, `title`, `type`, `tags[]`, `status`, `source_summaries[]`, `sources_count`, `llm_batches`, `duration_ms` |
+| `entity.created` / `entity.updated` | `collection`, `name`, `path`, `title`, `type`, `tags[]`, `status`, `source_summaries[]`, `sources_count`, `llm_batches`, `checks`, `duration_ms` |
 | `entity.failed` | `collection`, `name`, `error`. Sent each time a card fails; the card is queued and retried, so `entity.created` / `entity.updated` may follow |
 | `inbox.consumed` | `files[]`: inbox files removed after their chunk compiled |
+
+`checks` is the result of the [page check](plugins.md#-page-checks-pluginschecks): `findings` lists the problems of the saved page (`{level, message}`), and `redos` is how often the model corrected it. If no check ran it is `{findings: [], redos: 0}`.
 
 - `extractor` is one of `text`, `ocr`, `pdf-ocr`, `stt`, `placeholder`. `asset.archived` is only emitted by `sync`; resync reuses archived assets.
 - `entities` maps each collection to the entity names the summary references, e.g. `{"persons": ["Ada Lovelace"]}`.

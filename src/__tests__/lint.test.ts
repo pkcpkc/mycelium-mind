@@ -27,7 +27,7 @@ describe('mm lint', () => {
     fs.writeFileSync(path.join(vault, file), text);
   };
   const read = (file: string) => fs.readFileSync(path.join(vault, file), 'utf8');
-  const found = () => lintVault(vault).map((i) => `${i.category} ${i.severity} ${i.path}`);
+  const found = async () => (await lintVault(vault)).map((i) => `${i.category} ${i.severity} ${i.path}`);
   const origin = `sources:\n  - resource: /assets/20260101-000000/processed/doc.md\n    title: doc.md\nassets:\n  - ${ASSET}\n`;
   const goodSummary = `---\ntype: Summary\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\n${origin}---\n# Doc\nText.`;
   const goodCard = '---\ntype: Concept\ntitle: Deep Learning\ntags: [a]\nconcepts: []\nsources:\n  - resource: /summaries/Doc.md\n    title: Doc\n---\n# Deep Learning\nText.';
@@ -54,7 +54,7 @@ describe('mm lint', () => {
   });
 
   it('accepts a healthy vault', async () => {
-    expect(lintVault(vault)).toEqual([]);
+    expect(await lintVault(vault)).toEqual([]);
     expect(await lintWiki(vault)).toBe(0);
   });
 
@@ -64,7 +64,7 @@ describe('mm lint', () => {
     put('wiki/assets/20260102-000000/processed/lost.md', 'raw');
     addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom', attempts: 3 }]);
     const before = read(SUMMARY);
-    expect(found().sort()).toEqual([
+    expect((await found()).sort()).toEqual([
       `cutoff warning ${CARD}`,
       `metadata error ${CARD}`,
       'queued error wiki/collections/persons/Ada.md',
@@ -77,16 +77,16 @@ describe('mm lint', () => {
     expect(preflightModelCheck).not.toHaveBeenCalled();
   });
 
-  it('does not report an archived file that was replaced by a newer copy', () => {
+  it('does not report an archived file that was replaced by a newer copy', async () => {
     put('wiki/assets/20250101-000000/processed/doc.md', 'old');
-    expect(lintVault(vault)).toEqual([]);
+    expect(await lintVault(vault)).toEqual([]);
   });
 
-  it('matches file names with umlauts in either Unicode form', () => {
+  it('matches file names with umlauts in either Unicode form', async () => {
     fs.rmSync(path.join(vault, ASSET));
     put('wiki/assets/20260101-000000/processed/Prüfung.md'.normalize('NFD'), 'raw');
     put(SUMMARY, goodSummary.replaceAll('processed/doc.md', 'processed/Prüfung.md'.normalize('NFC')));
-    expect(lintVault(vault)).toEqual([]);
+    expect(await lintVault(vault)).toEqual([]);
   });
 
   it('fixes quotes without a model', async () => {
@@ -117,9 +117,9 @@ describe('mm lint', () => {
     await fix('yaml');
     expect(callAgenticModel).not.toHaveBeenCalled();
     await fix('wiki/collections/concepts/A.md');
-    expect(found()).toEqual(['metadata error wiki/collections/concepts/B.md', 'queued error wiki/collections/persons/Ada.md']);
+    expect((await found())).toEqual(['metadata error wiki/collections/concepts/B.md', 'queued error wiki/collections/persons/Ada.md']);
     await fix('all');
-    expect(found()).toEqual([]);
+    expect((await found())).toEqual([]);
   });
 
   it('leaves waiting cards to sync unless they are selected', async () => {
@@ -128,9 +128,9 @@ describe('mm lint', () => {
     expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('Hint: 1 entity card(s) are waiting');
     await fix('all');
     expect(callAgenticModel).not.toHaveBeenCalled();
-    expect(found()).toEqual(['queued hint wiki/collections/persons/Ada.md']);
+    expect((await found())).toEqual(['queued hint wiki/collections/persons/Ada.md']);
     await fix('queued');
-    expect(found()).toEqual([]);
+    expect((await found())).toEqual([]);
   });
 
   it('writes missing summaries without replacing one with the same title', async () => {
@@ -146,7 +146,7 @@ describe('mm lint', () => {
     put('wiki/assets/overrides/20260101-000000/overrides.json', JSON.stringify([{ file: CARD, diff: 'x' }]));
     await fix('cutoff');
     expect(read(SUMMARY)).toContain('Text.');
-    expect(found()).toEqual([`cutoff warning ${CARD}`]);
+    expect((await found())).toEqual([`cutoff warning ${CARD}`]);
   });
 
   it('leaves a page as it is if the model cannot fix it, and stops after a fixed number of calls', async () => {

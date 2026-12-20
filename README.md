@@ -125,6 +125,10 @@ Mycelium Mind is built on a convention-over-configuration architecture where kno
    - The engine builds an in-memory unified semantic graph from all compiled entity cards and summaries, exposing high-level query helpers (`getCollection()`, `getSummaries()`, `getPagesByTag()`, `writePage()`).
    - Scripts programmatically evaluate entity relationships, dates, and cross-references to generate dynamic markdown tables, chronologies, and visual Mermaid diagrams (`wiki/overviews/`).
 
+4. **Page Checks (`plugins/checks/<collection>.ts`)**:
+   - Optional TypeScript or JavaScript functions with your own rules for generated pages. The file name is the collection it checks; `summaries.ts` checks summaries.
+   - A check returns `redo` findings, which ask the model to correct the page, or `warn` findings, which are only reported. `mm lint` runs the same checks on the whole wiki. See [Page Checks](docs/plugins.md#-page-checks-pluginschecks).
+
 #### Concrete Example: Adding an "Institutions" Collection & Overview
 
 Here is an end-to-end example showing how to introduce an entirely new entity type into your vault without writing any compiler code:
@@ -294,7 +298,7 @@ Clone the repository and install the dependencies:
 git clone https://github.com/pkcpkc/mycelium-mind.git
 cd mycelium-mind
 
-# Requires Node.js >= 22.12 and Python 3.11 (uv recommended: https://docs.astral.sh/uv/)
+# Requires Node.js >= 22.18 and Python 3.11 (uv recommended: https://docs.astral.sh/uv/)
 
 # Install project dependencies (automatically installs Node and Python environment/requirements)
 npm install
@@ -379,7 +383,7 @@ This runs the automated multimodal compilation pipeline:
 
 ### 5. Check and Repair the Wiki (`mm lint`)
 
-`mm lint` finds invalid or incomplete frontmatter, pages that look cut off, entity cards that failed to compile, and archived files without a summary. It only reads files and needs no model:
+`mm lint` finds invalid or incomplete frontmatter, pages that look cut off, entity cards that failed to compile, and archived files without a summary. It also runs your [page checks](docs/plugins.md#-page-checks-pluginschecks). It only reads files and needs no model:
 
 ```bash
 mm lint ./my-first-wiki                          # report problems

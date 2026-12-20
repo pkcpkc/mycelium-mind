@@ -199,12 +199,13 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           { processedDir, sourcesDir, dateToday, absoluteWikiRoot: absolutePath },
           companionMdPath
         );
-        const { frontmatter, fullMarkdown, frontmatterRepaired } = await synthesizeSummary(
+        const { frontmatter, fullMarkdown, frontmatterRepaired, checks } = await synthesizeSummary(
           extracted.rawText,
           extracted.companionMetadata,
           baseName,
           summaryPrompt,
-          extracted.referencedAssets
+          extracted.referencedAssets,
+          absolutePath
         );
 
         const summaryFilename = toSafeFilename(frontmatter.title);
@@ -222,6 +223,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           activeSchemas,
           schemaTemplates,
           frontmatterRepaired,
+          checks,
           durationMs: Date.now() - summaryStartTime,
         });
         completedSummariesCount++;

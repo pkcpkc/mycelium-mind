@@ -21,6 +21,10 @@ ingestion:
 overviews:
   script_timeout_ms: 5000
 
+# Page checks in plugins/checks/<collection>.ts
+checks:
+  max_redos: 1                   # How often the model may correct a page that fails its check; 0 only reports it
+
 # local RAG MCP server settings (knowledge-rag)
 rag:
   transport: "sse"

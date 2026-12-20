@@ -113,12 +113,75 @@ $SCHEMA
 
 [Biography details...]
 ```
+
+---
+
+## ✅ Page Checks (`plugins/checks/`)
+
+Checks are your own rules for generated pages, written in TypeScript or JavaScript. The file name decides which pages are checked:
+
 ```
+plugins/checks/
+├── types.d.ts      # Types, written by mm (do not edit)
+├── summaries.ts    # Checks all summaries
+└── concepts.ts     # Checks all cards in wiki/collections/concepts/
+```
+
+A check exports one function as default. It gets a page and returns its problems, or nothing if the page is fine:
+
+```ts
+import type { Check } from './types';
+
+const check: Check = ({ name, frontmatter, body }) => {
+  const findings = [];
+  if (!body.includes('## Definition')) {
+    findings.push({ level: 'redo' as const, message: 'The section "## Definition" is missing.' });
+  }
+  if (!frontmatter.tags?.length) {
+    findings.push({ level: 'warn' as const, message: `${name} has no tags.` });
+  }
+  return findings;
+};
+
+export default check;
+```
+
+| Field | Content |
+| :--- | :--- |
+| `name` | Title of the page |
+| `collection` | Folder name of the collection; `undefined` for summaries |
+| `path` | Path in the vault, e.g. `wiki/collections/concepts/Deep Learning.md` |
+| `frontmatter` | Parsed frontmatter |
+| `body` | Markdown text without the frontmatter |
+
+### `redo` and `warn`
+
+| Level | `sync`, `resync` | `mm lint` | `mm lint --fix checks` |
+| :--- | :--- | :--- | :--- |
+| `redo` | The model gets the page and the messages and corrects it, once by default (`checks.max_redos`). If the page still fails, it is **saved anyway** and logged. | error | One model call per attempt. The page is only replaced if fewer `redo` findings are left. |
+| `warn` | Logged | warning | Not changed |
+
+The model reads the messages of `redo` findings, so write what you expect, not only what is wrong.
+
+A page that still fails is not queued, so a rule the model cannot meet never causes a loop. `mm lint` keeps reporting it until it is fixed.
+
+### Good to know
+
+- Checks run after the frontmatter was repaired and before the page is saved. If a card is compiled in several parts, only the last part is checked.
+- While a page is generated, links in `body` are `[[wikilinks]]`. Later, links to existing pages are Markdown links (`[Title](../concepts/Title.md)`). `mm lint` sees those, so accept both forms.
+- Pages changed by `mm overrides` are checked, but findings are only logged. `--fix checks` skips pages with saved manual edits.
+- A check that crashes, returns something invalid or takes longer than 5 seconds only logs a warning. It never costs a model call.
+- A check that cannot be loaded stops `sync` and `resync` before the first model call.
+- TypeScript is run by Node.js directly (22.18 or newer), which removes the types but does not check them. Syntax that needs compiling, such as `enum`, does not work. Import local files with their extension: `./helpers/dates.ts`. Put helpers in a subfolder, because every file directly in `plugins/checks/` is a check.
+
+> [!WARNING]
+> Unlike overview scripts, checks are not sandboxed. They run with full access to your computer, also in `mm lint` and `mm check-plugins`. Only use vaults and checks you trust.
 
 ---
 
 ## 🔍 Validation Command (`mm check-plugins`)
 
 The `check-plugins` command scans all active collections and reports errors:
+- Page checks in `plugins/checks/` must load and export a function. A check without a matching collection is reported as a warning.
 - If a warning or error occurs, the logger prints the **exact absolute path** of the file to ease debugging.
 - The `$SCHEMA` and `$TIMESTAMP` placeholders are fully defeatured from prompt validation rules, so your prompt templates do not need to contain them explicitly to pass checks.

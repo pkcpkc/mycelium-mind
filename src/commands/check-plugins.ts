@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import YAML from 'yaml';
 import { parseSchema } from '../utils/schema-parser.js';
+import { validateChecks } from '../core/checks.js';
 import { logger } from '../utils/logger.js';
 
 const log = logger.withTag('plugins');
@@ -137,6 +138,18 @@ export function checkSinglePlugin(pluginPath: string): void {
 }
 
 /**
+ * Reports page checks in plugins/checks that cannot be used. Returns whether there were errors.
+ */
+async function reportCheckProblems(wikiRoot: string): Promise<boolean> {
+  const problems = await validateChecks(wikiRoot);
+  for (const { path: file, message, severity } of problems) {
+    if (severity === 'error') log.error(`${path.join(wikiRoot, file)}: ${message}`);
+    else log.warn(`${path.join(wikiRoot, file)}: ${message}`);
+  }
+  return problems.some((p) => p.severity === 'error');
+}
+
+/**
  * Checks a plugin's schema and prompt configuration, or scans and checks all plugins if pointing to a wiki root.
  */
 export async function checkPlugins(pluginPath: string): Promise<void> {
@@ -159,12 +172,8 @@ export async function checkPlugins(pluginPath: string): Promise<void> {
       }
     }
 
-    if (pluginDirs.length === 0) {
-      log.info('No collection plugins found under plugins/collections/.');
-      return;
-    }
-
-    let hasErrors = false;
+    let hasErrors = await reportCheckProblems(absolutePath);
+    if (pluginDirs.length === 0) log.info('No collection plugins found under plugins/collections/.');
     for (const dir of pluginDirs) {
       log.info(`Checking plugin: ${path.basename(dir)}`);
       try {
@@ -203,6 +212,10 @@ export async function validateAllPlugins(wikiRoot: string): Promise<void> {
     for (const folder of folders) {
       await checkPlugins(path.join(pluginsCollectionsDir, folder));
     }
+  }
+  // Stop before any model call, instead of generating pages without their check
+  if (await reportCheckProblems(absolutePath)) {
+    throw new Error('A page check in plugins/checks cannot be loaded. Fix or remove it, then run the command again.');
   }
 }
 

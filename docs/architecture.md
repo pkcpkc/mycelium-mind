@@ -43,6 +43,7 @@ Vaults/<WikiName>/
 │   │   ├── concepts/
 │   │   ├── persons/
 │   │   └── times/
+│   ├── checks/                   # Optional checks for generated pages (<collection>.ts, summaries.ts)
 │   └── overviews/                # Script VM pipelines compiling dashboard files
 │       ├── social-graph.js
 │       └── timeline.js
@@ -58,7 +59,7 @@ Vaults/<WikiName>/
 
 ## ⚙️ Environment and Runtime Manager
 
-- **Node.js**: `>=22.12.0` (declared in `engines` in `package.json`).
+- **Node.js**: `>=22.18.0` (declared in `engines` in `package.json`).
 - **Python**: `3.11` (pinned in `.python-version`, bound to an isolated `.venv/` virtual environment).
   - Python dependencies are declared in `requirements.txt` and automatically installed into `.venv` during `npm install` via a `postinstall` script (`scripts/setup.js`).
   - You can manually re-trigger Python environment creation and installation via `npm run setup`.

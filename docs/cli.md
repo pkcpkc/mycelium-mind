@@ -18,6 +18,7 @@ All commands that require a `<wiki-path>` parameter (e.g., `sync`, `resync`, `pu
 Initializes a new wiki vault layout in the targeted directory:
 - **Default configurations**: Creates a base MkDocs config at `config/mkdocs.yml`.
 - **Default collection plugins**: Populates `plugins/collections/` with `concepts`, `persons`, and `times`.
+- **Page checks**: Creates `plugins/checks/` with the types for your own [page checks](plugins.md#-page-checks-pluginschecks).
 - **Default overview scripts**: Adds `plugins/overviews/social-graph.js` and `plugins/overviews/timeline.js`.
 - **Git Repo**: Initializes a local git repository inside the target directory so that changes and compilations can be version-controlled local to the vault.
 
@@ -47,6 +48,8 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 **Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on following `sync` runs, even when the inbox is empty. After 3 runs a card is no longer retried automatically; [`mm lint --fix queued`](#lint-wiki-path-options) tries it again.
 
 **Invalid frontmatter**: Common mistakes such as unescaped quotes are fixed without a model call. Otherwise the model repairs the YAML (2 attempts), then writes the frontmatter again from the finished text (1 attempt). If that fails too, nothing is saved: a card is queued and its old version stays, and the file of a summary stays in `inbox/`.
+
+**Page checks**: If the vault has [checks](plugins.md#-page-checks-pluginschecks) in `plugins/checks/`, every new page is checked before it is saved. The model corrects a page with `redo` findings once (`checks.max_redos`). A page that still fails is saved and reported by `mm lint`.
 
 **Cards that get too long**: If the answer for a card is cut off at the model's output limit, it is requested again with a word limit. Set `ingestion.max_entity_words` to keep cards short from the start.
 
@@ -103,6 +106,7 @@ Finds broken, incomplete and missing pages. It only reads files and needs no mod
 | :--- | :--- | :--- | :--- |
 | `yaml` | Frontmatter that is missing or not valid YAML | error | In code if possible, otherwise with the model. The text stays as it is. |
 | `metadata` | Pages without any field from the model (error), or without some required fields of the schema (warning) | error / warning | The model writes the frontmatter again from the text. The text stays as it is. |
+| `checks` | Pages that fail a [page check](plugins.md#-page-checks-pluginschecks) of the vault (`redo`: error, `warn`: warning), and check files that cannot be used | error / warning | The model corrects pages with `redo` findings. The page is only replaced if fewer of them are left. |
 | `cutoff` | Text that looks cut off. This is a guess. | warning | Summaries are written again from the archived file, cards are compiled again from their summaries. |
 | `queued` | Entity cards that are waiting to be compiled (hint), or failed in 3 runs (error) | hint / error | Compiles them. `--fix all` only takes the ones that failed in 3 runs, because the next `sync` compiles the others, also with an empty inbox. |
 | `unsummarized` | Archived files without a summary | error | Writes the summary and compiles its cards. |
@@ -116,7 +120,7 @@ When a summary is fixed, entity cards that were never compiled from it are compi
 | `--no-pr` | With `--fix`: do not create a branch, commit, push or open a pull request. |
 | `-v, --verbose` | Print assembled LLM prompts to standard output. |
 
-Put the wiki path before `--fix`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff`), and never rewrites the text of pages with edits saved by `mm overrides`.
+Put the wiki path before `--fix`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff` and `checks`), and never rewrites the text of pages with edits saved by `mm overrides`.
 
 ```bash
 # Report problems
@@ -124,6 +128,9 @@ mm lint
 
 # Fix all invalid frontmatter
 mm lint --fix yaml
+
+# Correct pages that fail a page check
+mm lint --fix checks
 
 # Fix two categories in another vault without a pull request
 mm lint ./my-vault --no-pr --fix yaml metadata
@@ -143,6 +150,7 @@ Scans and validates all collection plugins inside the vault's `plugins/collectio
 - **Schema Validation**: Validates `schema.yml` formatting and syntax, reporting any parsing issues.
 - **Leniency**: Schemas with no custom properties (only containing `$meta` blocks) are accepted silently without errors or warnings.
 - **Prompt Validation**: Validates `prompt.md` files to ensure they contain critical expected placeholders (`$VALUE`, `$EXISTING_CONTENT`, `$SUMMARY_CONTENT`).
+- **Page Checks**: Loads the files in `plugins/checks/` and reports those that cannot be used.
 - **Verbose Diagnostic Logging**: All warning and error logs output the **exact absolute path** of the failing schema/prompt files for straightforward troubleshooting.
 
 ```bash
@@ -596,6 +604,10 @@ ingestion:
   inbox_chunk_size: 10            # Process inbox in macro-batches of 10 documents
   max_summaries_per_entity: 5     # Max summaries merged into a single entity update prompt
   # max_entity_words: 2500        # Optional: word target for large entity cards; condenses them as sources are added (default: no target)
+
+# Page checks in plugins/checks
+checks:
+  max_redos: 1                    # How often the model corrects a page that fails a check (0: never)
 
 # Settings for generating wiki overviews and charts
 overviews:
