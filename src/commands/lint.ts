@@ -387,15 +387,17 @@ async function fixIssues(
   });
 
   // 3. Summaries that are missing or cut off are written again from the archived file
-  const summarize = async (asset: string) => {
+  const loadOriginal = async (asset: string) => {
     const match = asset.match(/^wiki\/assets\/([^/]+)\/processed\/(.+)$/);
     if (!match || !fs.existsSync(path.join(root, asset))) throw new Error('The archived file does not exist');
     const [, dateFolder, file] = match;
     const processedPath = path.join(root, 'wiki', 'assets', dateFolder, 'processed');
     const { mdFiles } = filterCompanionFiles(fs.readdirSync(processedPath));
     const paths = { processedPath, sourcesPath: path.join(root, 'wiki', 'assets', dateFolder, 'sources'), dateFolder };
-    const extracted = await loadArchivedAsset(file, paths, mdFiles, root);
-    const baseName = path.basename(file, path.extname(file));
+    return { ...(await loadArchivedAsset(file, paths, mdFiles, root)), baseName: path.basename(file, path.extname(file)) };
+  };
+  const summarize = async (asset: string) => {
+    const { baseName, ...extracted } = await loadOriginal(asset);
     return synthesizeSummary(extracted.rawText, extracted.companionMetadata, baseName, summaryPrompt, extracted.referencedAssets, root);
   };
   await runAll(byCategory('unsummarized'), 'summaries', async (issue) => {
@@ -429,6 +431,23 @@ async function fixIssues(
     summaryFixed(issue.path, true, startedAt, frontmatterRepaired, checks);
   });
 
+  /** What a page was made from: the archived file of a summary, or the newest summaries of a card. */
+  const loadSources = async (page: string, content: string): Promise<string> => {
+    if (!collectionOf(page)) {
+      const asset = summaryAssets(content).find((a) => a.includes('/processed/'));
+      if (!asset) return '';
+      const { rawText, companionMetadata } = await loadOriginal(asset);
+      return [companionMetadata, rawText].filter(Boolean).join('\n\n');
+    }
+    return readSources(content)
+      .map((s) => path.join(root, 'wiki', s.resource))
+      .filter((file) => fs.existsSync(file))
+      // Large cards have hundreds of summaries, so use as many as for one compile step
+      .slice(-Math.max(1, settings.maxSummariesPerEntity))
+      .map((file) => `### Source: ${path.basename(file, '.md')}\n\n${withoutFrontmatterFields(fs.readFileSync(file, 'utf8'), ['sources', 'assets', 'generated'])}`)
+      .join('\n\n---\n\n');
+  };
+
   // 4. Pages that fail a check are corrected in place; summaries first, because cards are compiled from them
   const correct = async (issue: LintIssue) => {
     const startedAt = Date.now();
@@ -442,6 +461,12 @@ async function fixIssues(
     if (failed === 0) return;
 
     const existing = parseYamlMapping(splitFrontmatter(content).yaml!);
+    const sources = await loadSources(issue.path, content).catch((e: any) => {
+      if (isNonRecoverableError(e)) throw e;
+      log.warn(`The sources of ${issue.path} cannot be read: ${e.message}`);
+      return '';
+    });
+    if (!sources) log.warn(`Correcting ${issue.path} without its sources, because none were found.`);
     const words = (text: string) => splitFrontmatter(text).body.split(/\s+/).filter(Boolean).length;
     const { page, result } = await checkAndRedo({
       root,
@@ -452,7 +477,14 @@ async function fixIssues(
       redo: async (instruction, current) => {
         const answer = cleanMarkdownResponse(await callAgenticModel([
           { role: 'system', content: 'You correct existing wiki pages. Return the complete markdown page with its YAML frontmatter, without code block wraps or explanations.' },
-          { role: 'user', content: `${withoutFrontmatterFields(current.text, ['sources', 'assets', 'generated'])}\n\n---\n\n${instruction}` },
+          {
+            role: 'user',
+            content: [
+              ...(sources ? [`## Sources of the page\n\n${sources}`] : []),
+              `## Page to correct\n\n${withoutFrontmatterFields(current.text, ['sources', 'assets', 'generated'])}`,
+              instruction,
+            ].join('\n\n---\n\n'),
+          },
         ]));
         const valid = await ensureValidFrontmatter(answer, { label: issue.path, instructions: instructionsFor(issue.path) });
         if (words(valid) < words(content) / 2) throw new Error('The model returned a much shorter page');

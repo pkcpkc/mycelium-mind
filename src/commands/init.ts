@@ -68,8 +68,13 @@ export async function initWiki(
   writeFile(path.join(absolutePath, 'config', 'summary', 'schema.yml'), summarySchemaContent);
   writeFile(path.join(absolutePath, 'config', 'summary', 'prompt.md'), summaryPromptContent);
 
+  const checksDir = path.join(absolutePath, 'plugins', 'checks');
   // Owned by the engine, so existing vaults get updates too
-  fs.copyFileSync(path.join(checksAssetsDir, 'types.d.ts'), path.join(absolutePath, 'plugins', 'checks', 'types.d.ts'));
+  for (const file of ['types.d.ts', 'types.js']) fs.copyFileSync(path.join(checksAssetsDir, file), path.join(checksDir, file));
+  // Without it, a CommonJS package.json in a folder above would break the checks
+  if (!fs.existsSync(path.join(checksDir, 'package.json'))) {
+    fs.copyFileSync(path.join(checksAssetsDir, 'package.json'), path.join(checksDir, 'package.json'));
+  }
 
   // 3. Optional default library templates setup
   if (includeDefaults) {

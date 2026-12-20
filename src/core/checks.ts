@@ -6,17 +6,20 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import YAML from 'yaml';
-import type { Check, Finding } from '../commands/assets/checks/types.js';
+import { Level, type Check, type Finding } from '../commands/assets/checks/types.js';
 import { logger } from '../utils/logger.js';
 import { isNonRecoverableError } from '../utils/openai-api.js';
 import { splitFrontmatter } from './okf.js';
 import { parseYamlMapping } from './yaml-repair.js';
 
+export { Level };
 export type { Check, Finding };
 
 const log = logger.withTag('checks');
 
 const SUMMARIES = 'summaries';
+/** Support files written by `mm init`, not a check. */
+const TYPES = 'types.js';
 const CHECK_TIMEOUT_MS = 5_000;
 
 export interface CheckResult {
@@ -26,7 +29,7 @@ export interface CheckResult {
   redos: number;
 }
 
-export const countRedo = (findings: Finding[]) => findings.filter((f) => f.level === 'redo').length;
+export const countRedo = (findings: Finding[]) => findings.filter((f) => f.level === Level.Redo).length;
 
 const checksDir = (root: string) => path.join(root, 'plugins', 'checks');
 
@@ -36,7 +39,7 @@ function listCheckFiles(root: string): { name: string; file: string }[] {
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
-    .filter((f) => /\.(ts|js)$/.test(f) && !f.endsWith('.d.ts') && !f.startsWith('.'))
+    .filter((f) => /\.(ts|js)$/.test(f) && !f.endsWith('.d.ts') && f !== TYPES && !f.startsWith('.'))
     .sort()
     .map((f) => ({ name: f.replace(/\.(ts|js)$/, '').normalize('NFC'), file: path.join(dir, f) }));
 }
@@ -95,10 +98,11 @@ export function loadMaxRedos(root: string): number {
 }
 
 function toFindings(result: unknown): Finding[] {
-  const list = Array.isArray(result) ? result : result ? [result] : [];
+  if (result === false) return [];
+  const list = Array.isArray(result) ? result : [result];
   for (const finding of list) {
-    if (!['redo', 'warn'].includes(finding?.level) || typeof finding.message !== 'string') {
-      throw new Error("A finding needs level 'redo' or 'warn' and a message");
+    if (!Object.values(Level).includes(finding?.level) || typeof finding.message !== 'string') {
+      throw new Error('It must return false or findings with a level (Level.Redo or Level.Warn) and a message');
     }
   }
   return list;
@@ -125,19 +129,19 @@ export async function runCheck(check: Check, page: { path: string; collection?: 
     const result = (async () => check({ name, collection: page.collection, path: page.path, frontmatter, body }))();
     return toFindings(await Promise.race([result, timeout]));
   } catch (e: any) {
-    return [{ level: 'warn', message: `The check crashed: ${e?.message ?? e}` }];
+    return [{ level: Level.Warn, message: `The check crashed: ${e?.message ?? e}` }];
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Request to correct a page, with the messages of its `redo` findings. */
+/** Hint for the model what to correct. It is sent together with the page and its sources. */
 export function redoInstruction(findings: Finding[]): string {
   return `The page does not pass these checks:
-${findings.filter((f) => f.level === 'redo').map((f) => `- ${f.message}`).join('\n')}
+${findings.filter((f) => f.level === Level.Redo).map((f) => `- ${f.message}`).join('\n')}
 
 Fix these problems and return the complete page again, with frontmatter and in the same format.
-Keep everything else as it is. Do not shorten the page and do not invent facts.`;
+Take facts only from the sources you were given. Keep everything else as it is and do not shorten the page.`;
 }
 
 /**
@@ -170,7 +174,7 @@ export async function checkAndRedo<T extends { text: string }>(options: {
   let redos = 0;
   while (countRedo(findings) > 0 && redos < maxRedos) {
     redos++;
-    const reasons = findings.filter((f) => f.level === 'redo').map((f) => f.message).join('; ');
+    const reasons = findings.filter((f) => f.level === Level.Redo).map((f) => f.message).join('; ');
     log.info(`${options.path} failed its check, asking the model to correct it (${redos}/${maxRedos}): ${reasons}`);
     try {
       const next = await options.redo(redoInstruction(findings), page);
@@ -191,7 +195,7 @@ export async function checkAndRedo<T extends { text: string }>(options: {
 
 function logFindings(pagePath: string, findings: Finding[]): void {
   for (const { level, message } of findings) {
-    log.warn(`${pagePath}: ${message}${level === 'redo' ? ' (still fails; `mm lint` reports it)' : ''}`);
+    log.warn(`${pagePath}: ${message}${level === Level.Redo ? ' (still fails; `mm lint` reports it)' : ''}`);
   }
 }
 

@@ -18,7 +18,7 @@ All commands that require a `<wiki-path>` parameter (e.g., `sync`, `resync`, `pu
 Initializes a new wiki vault layout in the targeted directory:
 - **Default configurations**: Creates a base MkDocs config at `config/mkdocs.yml`.
 - **Default collection plugins**: Populates `plugins/collections/` with `concepts`, `persons`, and `times`.
-- **Page checks**: Creates `plugins/checks/` with the types for your own [page checks](plugins.md#-page-checks-pluginschecks).
+- **Page checks**: Creates `plugins/checks/` with the support files for your own [page checks](plugins.md#-page-checks-pluginschecks).
 - **Default overview scripts**: Adds `plugins/overviews/social-graph.js` and `plugins/overviews/timeline.js`.
 - **Git Repo**: Initializes a local git repository inside the target directory so that changes and compilations can be version-controlled local to the vault.
 
@@ -49,7 +49,7 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 
 **Invalid frontmatter**: Common mistakes such as unescaped quotes are fixed without a model call. Otherwise the model repairs the YAML (2 attempts), then writes the frontmatter again from the finished text (1 attempt). If that fails too, nothing is saved: a card is queued and its old version stays, and the file of a summary stays in `inbox/`.
 
-**Page checks**: If the vault has [checks](plugins.md#-page-checks-pluginschecks) in `plugins/checks/`, every new page is checked before it is saved. The model corrects a page with `redo` findings once (`checks.max_redos`). A page that still fails is saved and reported by `mm lint`.
+**Page checks**: If the vault has [checks](plugins.md#-page-checks-pluginschecks) in `plugins/checks/`, every new page is checked before it is saved. The model corrects a page with `Level.Redo` findings once (`checks.max_redos`), using the messages and the original sources. A page that still fails is saved and reported by `mm lint`.
 
 **Cards that get too long**: If the answer for a card is cut off at the model's output limit, it is requested again with a word limit. Set `ingestion.max_entity_words` to keep cards short from the start.
 
@@ -106,7 +106,7 @@ Finds broken, incomplete and missing pages. It only reads files and needs no mod
 | :--- | :--- | :--- | :--- |
 | `yaml` | Frontmatter that is missing or not valid YAML | error | In code if possible, otherwise with the model. The text stays as it is. |
 | `metadata` | Pages without any field from the model (error), or without some required fields of the schema (warning) | error / warning | The model writes the frontmatter again from the text. The text stays as it is. |
-| `checks` | Pages that fail a [page check](plugins.md#-page-checks-pluginschecks) of the vault (`redo`: error, `warn`: warning), and check files that cannot be used | error / warning | The model corrects pages with `redo` findings. The page is only replaced if fewer of them are left. |
+| `checks` | Pages that fail a [page check](plugins.md#-page-checks-pluginschecks) of the vault (`Level.Redo`: error, `Level.Warn`: warning), and check files that cannot be used | error / warning | The model corrects pages with `Level.Redo` findings, using the messages and the sources of the page. The page is only replaced if fewer of them are left. |
 | `cutoff` | Text that looks cut off. This is a guess. | warning | Summaries are written again from the archived file, cards are compiled again from their summaries. |
 | `queued` | Entity cards that are waiting to be compiled (hint), or failed in 3 runs (error) | hint / error | Compiles them. `--fix all` only takes the ones that failed in 3 runs, because the next `sync` compiles the others, also with an empty inbox. |
 | `unsummarized` | Archived files without a summary | error | Writes the summary and compiles its cards. |

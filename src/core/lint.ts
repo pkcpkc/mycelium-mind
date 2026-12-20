@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { toSafeFilename } from '../utils/fs-utils.js';
 import { parseSchema } from '../utils/schema-parser.js';
-import { Check, loadCheck, runCheck, validateChecks } from './checks.js';
+import { Check, Level, loadCheck, runCheck, validateChecks } from './checks.js';
 import { filterCompanionFiles } from './compiler-engine.js';
 import { readSources, splitFrontmatter } from './okf.js';
 import { isRetryable, loadPendingEntities } from './pending-entities.js';
@@ -202,7 +202,7 @@ export async function lintVault(root: string): Promise<LintIssue[]> {
     const check = checks.get(page.collection);
     if (!check) continue;
     for (const { level, message } of await runCheck(check, { path: page.path, collection: page.collection, text: content })) {
-      issues.push({ category: 'checks', severity: level === 'redo' ? 'error' : 'warning', path: page.path, message });
+      issues.push({ category: 'checks', severity: level === Level.Redo ? 'error' : 'warning', path: page.path, message });
     }
   }
   for (const entry of loadPendingEntities(root)) {

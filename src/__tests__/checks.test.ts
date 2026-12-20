@@ -8,7 +8,7 @@ import { lintWiki } from '../commands/lint.js';
 import { applyDiffWithLLM } from '../commands/overrides.js';
 import { resyncWiki } from '../commands/resync.js';
 import { syncWiki } from '../commands/sync.js';
-import { checkAndWarn, loadCheck, loadMaxRedos, runCheck, validateChecks } from '../core/checks.js';
+import { checkAndWarn, Level, loadCheck, loadMaxRedos, runCheck, validateChecks } from '../core/checks.js';
 import { HookEvent, setHookSink } from '../core/hooks.js';
 import { lintVault } from '../core/lint.js';
 import { loadPendingEntities } from '../core/pending-entities.js';
@@ -24,12 +24,12 @@ vi.mock('../utils/openai-api.js', () => ({
 const CARD = 'wiki/collections/concepts/Deep Learning.md';
 const SUMMARY = 'wiki/summaries/Doc.md';
 /** Fails pages containing BAD (redo) or ODD (warn). Uses TypeScript syntax on purpose. */
-const CHECK = `import type { Check } from './types';
+const CHECK = `import { Level, type Check } from './types.js';
 const check: Check = ({ name, body }) => {
   const findings = [];
-  if (body.includes('BAD')) findings.push({ level: 'redo' as const, message: \`\${name} contains BAD\` });
-  if (body.includes('ODD')) findings.push({ level: 'warn' as const, message: 'Contains ODD' });
-  return findings;
+  if (body.includes('BAD')) findings.push({ level: Level.Redo, message: \`\${name} contains BAD\` });
+  if (body.includes('ODD')) findings.push({ level: Level.Warn, message: 'Contains ODD' });
+  return findings.length > 0 && findings;
 };
 export default check;`;
 
@@ -77,6 +77,15 @@ describe('page checks', () => {
       expect(await loadCheck(vault, 'types')).toBeNull();
     });
 
+    it('loads checks inside a CommonJS project, and keeps an own package.json', async () => {
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}');
+      put('plugins/checks/concepts.ts', CHECK);
+      expect(await validateChecks(vault)).toEqual([]);
+      put('plugins/checks/package.json', '{"type":"module","private":true}');
+      await initWiki(vault, { overwrite: false });
+      expect(read('plugins/checks/package.json')).toContain('private');
+    });
+
     it('finds .ts and .js checks by collection name and loads edited files again', async () => {
       put('plugins/checks/concepts.ts', CHECK);
       put('plugins/checks/summaries.js', "export default () => ({ level: 'warn', message: 'one' });");
@@ -93,7 +102,7 @@ describe('page checks', () => {
       put('plugins/checks/persons.ts', 'export const check = 1;');
       put('plugins/checks/concepts.ts', 'export default (');
       put('plugins/checks/summaries.ts', CHECK);
-      put('plugins/checks/summaries.js', 'export default () => null;');
+      put('plugins/checks/summaries.js', 'export default () => false;');
       const problems = (await validateChecks(vault)).map((p) => `${p.severity} ${p.path}`);
       expect(problems.sort()).toEqual([
         'error plugins/checks/concepts.ts',
@@ -111,8 +120,10 @@ describe('page checks', () => {
       const page = { path: SUMMARY, text: '---\ntitle: Doc\n---\nx' };
       const result = async (check: any) => (await runCheck(check, page)).map((f) => `${f.level} ${f.message}`);
       expect(await result(() => { throw new Error('boom'); })).toEqual(['warn The check crashed: boom']);
-      expect(await result(() => [{ level: 'error', message: 'x' }])).toEqual([expect.stringContaining('warn The check crashed: A finding needs')]);
-      expect(await result(async () => undefined)).toEqual([]);
+      expect(await result(() => [{ level: 'error', message: 'x' }])).toEqual([expect.stringContaining('warn The check crashed: It must return false or findings')]);
+      expect(await result(() => undefined)).toEqual([expect.stringContaining('warn The check crashed: It must return false or findings')]);
+      expect(await result(async () => false)).toEqual([]);
+      expect(await result(() => ({ level: Level.Warn, message: 'x' }))).toEqual(['warn x']);
       vi.useFakeTimers();
       try {
         const slow = result(() => new Promise(() => {}));
@@ -145,6 +156,7 @@ describe('page checks', () => {
       expect(calls()).toHaveLength(3);
       const redo = calls()[2];
       expect(redo.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+      expect(redo[1].content).toContain('### Source: Doc');
       expect(redo[2].content).toContain('BAD.');
       expect(redo[3].content).toContain('- Deep Learning contains BAD');
       expect(events.find((e) => e.type === 'entity.created')!.data.checks).toEqual({ findings: [], redos: 1 });
@@ -250,6 +262,20 @@ describe('page checks', () => {
       expect(read(CARD)).toContain('/summaries/Doc.md');
     });
 
+    it('sends the newest source summaries of a card', async () => {
+      put('config/config.yml', 'ingestion:\n  max_summaries_per_entity: 1\n');
+      put(SUMMARY, '---\ntitle: Doc\n---\nOld facts.');
+      put('wiki/summaries/Doc2.md', '---\ntitle: Doc2\n---\nNew facts.');
+      put(CARD, read(CARD).replace('    title: Doc\n', '    title: Doc\n  - resource: /summaries/Doc2.md\n    title: Doc2\n'));
+      await fix(CARD);
+      const prompt = calls()[0][1].content;
+      expect(prompt).toContain('New facts.');
+      expect(prompt).not.toContain('Old facts.');
+      expect(prompt).toContain('BAD.');
+      expect(prompt).toContain('- Deep Learning contains BAD');
+      expect(read(CARD)).toContain('/summaries/Doc.md');
+    });
+
     it('leaves the page unchanged if it still fails or gets much shorter', async () => {
       const before = saved(`BAD. ${'word '.repeat(50)}`);
       put(CARD, before);
@@ -272,12 +298,13 @@ describe('page checks', () => {
 
     it('corrects a failing summary and keeps its title and source files', async () => {
       const asset = 'wiki/assets/20260101-000000/processed/doc.md';
-      put(asset, 'raw');
+      put(asset, 'Text of the original.');
       put(CARD, saved('Good.'));
       put('plugins/checks/summaries.ts', CHECK);
       put(SUMMARY, `---\ntype: Summary\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\nassets:\n  - ${asset}\n---\n# Doc\nBAD.`);
       vi.mocked(callAgenticModel).mockResolvedValue('---\ntitle: Other\ntags: [b]\nconcepts: [Deep Learning]\ntimes: []\n---\n# Doc\nFixed.');
       expect(await fix('checks')).toBe(0);
+      expect(calls()[0][1].content).toContain('Text of the original.');
       expect(read(SUMMARY)).toMatch(/title: Doc\n/);
       expect(read(SUMMARY)).toContain(asset);
       expect(read(SUMMARY)).toContain('Fixed.');

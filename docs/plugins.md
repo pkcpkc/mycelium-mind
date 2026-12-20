@@ -122,25 +122,27 @@ Checks are your own rules for generated pages, written in TypeScript or JavaScri
 
 ```
 plugins/checks/
+├── types.js        # `Level`, written by mm (do not edit)
 ├── types.d.ts      # Types, written by mm (do not edit)
+├── package.json    # Makes Node.js load the checks as ES modules
 ├── summaries.ts    # Checks all summaries
 └── concepts.ts     # Checks all cards in wiki/collections/concepts/
 ```
 
-A check exports one function as default. It gets a page and returns its problems, or nothing if the page is fine:
+A check exports one function as default. It gets a page and returns `false` if the page is fine, otherwise one finding or a list of findings:
 
 ```ts
-import type { Check } from './types';
+import { Level, type Check, type Finding } from './types.js';
 
 const check: Check = ({ name, frontmatter, body }) => {
-  const findings = [];
+  const findings: Finding[] = [];
   if (!body.includes('## Definition')) {
-    findings.push({ level: 'redo' as const, message: 'The section "## Definition" is missing.' });
+    findings.push({ level: Level.Redo, message: 'The section "## Definition" is missing.' });
   }
   if (!frontmatter.tags?.length) {
-    findings.push({ level: 'warn' as const, message: `${name} has no tags.` });
+    findings.push({ level: Level.Warn, message: `${name} has no tags.` });
   }
-  return findings;
+  return findings.length > 0 && findings;
 };
 
 export default check;
@@ -154,14 +156,17 @@ export default check;
 | `frontmatter` | Parsed frontmatter |
 | `body` | Markdown text without the frontmatter |
 
-### `redo` and `warn`
+### `Level.Redo` and `Level.Warn`
 
 | Level | `sync`, `resync` | `mm lint` | `mm lint --fix checks` |
 | :--- | :--- | :--- | :--- |
-| `redo` | The model gets the page and the messages and corrects it, once by default (`checks.max_redos`). If the page still fails, it is **saved anyway** and logged. | error | One model call per attempt. The page is only replaced if fewer `redo` findings are left. |
-| `warn` | Logged | warning | Not changed |
+| `Level.Redo` | The model corrects the page, once by default (`checks.max_redos`). If the page still fails, it is **saved anyway** and logged. | error | One model call per attempt. The page is only replaced if fewer of these findings are left. |
+| `Level.Warn` | Logged | warning | Not changed |
 
-The model reads the messages of `redo` findings, so write what you expect, not only what is wrong.
+To correct a page, the model gets:
+- the page as it is,
+- the messages of its `Level.Redo` findings as a hint, so write what you expect, not only what is wrong,
+- the sources: the original text for a summary, the source summaries for a card. `--fix checks` sends at most the newest `ingestion.max_summaries_per_entity` summaries, because large cards can have hundreds.
 
 A page that still fails is not queued, so a rule the model cannot meet never causes a loop. `mm lint` keeps reporting it until it is fixed.
 
@@ -170,7 +175,7 @@ A page that still fails is not queued, so a rule the model cannot meet never cau
 - Checks run after the frontmatter was repaired and before the page is saved. If a card is compiled in several parts, only the last part is checked.
 - While a page is generated, links in `body` are `[[wikilinks]]`. Later, links to existing pages are Markdown links (`[Title](../concepts/Title.md)`). `mm lint` sees those, so accept both forms.
 - Pages changed by `mm overrides` are checked, but findings are only logged. `--fix checks` skips pages with saved manual edits.
-- A check that crashes, returns something invalid or takes longer than 5 seconds only logs a warning. It never costs a model call.
+- A check that crashes, returns neither `false` nor findings, or takes longer than 5 seconds only logs a warning. It never costs a model call.
 - A check that cannot be loaded stops `sync` and `resync` before the first model call.
 - TypeScript is run by Node.js directly (22.18 or newer), which removes the types but does not check them. Syntax that needs compiling, such as `enum`, does not work. Import local files with their extension: `./helpers/dates.ts`. Put helpers in a subfolder, because every file directly in `plugins/checks/` is a check.
 

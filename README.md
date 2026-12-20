@@ -127,7 +127,7 @@ Mycelium Mind is built on a convention-over-configuration architecture where kno
 
 4. **Page Checks (`plugins/checks/<collection>.ts`)**:
    - Optional TypeScript or JavaScript functions with your own rules for generated pages. The file name is the collection it checks; `summaries.ts` checks summaries.
-   - A check returns `redo` findings, which ask the model to correct the page, or `warn` findings, which are only reported. `mm lint` runs the same checks on the whole wiki. See [Page Checks](docs/plugins.md#-page-checks-pluginschecks).
+   - A check returns `false` if the page is fine. Otherwise it returns findings: with `Level.Redo` the model corrects the page using your message and the original sources, with `Level.Warn` the problem is only reported. `mm lint` runs the same checks on the whole wiki. See [Page Checks](docs/plugins.md#-page-checks-pluginschecks).
 
 #### Concrete Example: Adding an "Institutions" Collection & Overview
 

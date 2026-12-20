@@ -14,12 +14,19 @@ export interface Page {
   body: string;
 }
 
+export declare enum Level {
+  /** The model corrects the page. It gets the message, the page and the sources of the page. */
+  Redo = 'redo',
+  /** The problem is only reported. */
+  Warn = 'warn',
+}
+
 export interface Finding {
-  /** `redo`: ask the model to correct the page. `warn`: only report it. */
-  level: 'redo' | 'warn';
-  /** What is wrong. For `redo` the model gets this text, so say what you expect. */
+  level: Level;
+  /** What is wrong. For `Level.Redo` the model gets this text as a hint, so say what you expect. */
   message: string;
 }
 
-/** Returns the problems of a page, or nothing if it is fine. */
-export type Check = (page: Page) => Finding[] | Finding | null | undefined | void | Promise<Finding[] | Finding | null | undefined | void>;
+/** Returns `false` if the page is fine, otherwise its problems. */
+export type Check = (page: Page) => CheckReturn | Promise<CheckReturn>;
+export type CheckReturn = false | Finding | Finding[];
