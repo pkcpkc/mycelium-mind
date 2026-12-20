@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ingestion.max_entity_words`: an optional word target for large entity cards. Cards near the target are condensed by topic instead of growing with every source. Off by default.
+- `resync` logs the progress of entity cards, not only of summaries.
+
+### Changed
+- Log lines have a standard format with local date and time, level and area: `2026-12-18 14:20:29 INFO  [sync] ...`. Warnings and errors go to stderr. Uses `consola`.
+
+### Fixed
+- `models.request_timeout_ms` above `300000` now takes effect. Node.js used to end the request after 300 s.
+- The model no longer sees or copies the `sources` list of entity cards. On cards with many sources the list used up the output limit, and entries could get lost. The engine keeps the list itself.
+- Entity cards with invalid YAML frontmatter are repaired before they are saved, as summaries already were.
+- LLM answers cut off at the output token limit (`finish_reason: "length"`) are retried once and then rejected, instead of being saved as complete summaries or entity cards.
+- Removed the misleading `[Step n]` counter from `sync` and `resync`. In `sync` it jumped by the number of all remaining summaries whenever entity cards were compiled. Card progress now names the inbox chunk its count belongs to.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

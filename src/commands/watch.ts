@@ -13,6 +13,9 @@ import { OpenNotebookClient } from '../utils/open-notebook-client.js';
 import { CliFlags } from '../core/types.js';
 import { gitListModifiedMarkdown } from '../utils/git.js';
 import { withRun, emitEvent, flushHooks, toVaultPath, watchRunStats } from '../core/hooks.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('watch');
 
 const HEALTH_TIMEOUT_MS = 1500;
 const INBOX_DEBOUNCE_MS = 2000;
@@ -56,10 +59,6 @@ function isGitRepo(vaultRoot: string): boolean {
   }
 }
 
-function timestamp(): string {
-  return new Date().toLocaleTimeString();
-}
-
 /**
  * Watches the vault and keeps it continuously processed:
  * inbox drops are synced, manual wiki edits are re-created via overrides,
@@ -74,12 +73,10 @@ export async function watchWiki(wikiPath: string, options: WatchOptions = {}): P
 async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void> {
   await initWiki(vaultRoot, { overwrite: false });
 
-  const log = (message: string) => console.log(`[watch ${timestamp()}] ${message}`);
-
   const gitAvailable = isGitRepo(vaultRoot);
   if (!gitAvailable) {
-    console.warn(
-      'Warning: vault is not a git repository with at least one commit. ' +
+    log.warn(
+      'Vault is not a git repository with at least one commit. ' +
         'Manual-edit detection is disabled; only inbox ingestion will run.'
     );
   }
@@ -104,9 +101,9 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
   if (notebookEnabled) {
     const active = await client.checkHealth(HEALTH_TIMEOUT_MS);
     updateNotebookStatus(active);
-    log(`Open Notebook at ${baseUrl}: ${active ? 'Active' : 'Inactive (will retry before each push)'}`);
+    log.info(`Open Notebook at ${baseUrl}: ${active ? 'Active' : 'Inactive (will retry before each push)'}`);
   } else {
-    log('Open Notebook sync disabled');
+    log.info('Open Notebook sync disabled');
   }
 
   emitEvent('watch.started', {
@@ -136,7 +133,7 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
         const active = await client.checkHealth(HEALTH_TIMEOUT_MS);
         updateNotebookStatus(active);
         if (!active) {
-          log(`Open Notebook unreachable at ${baseUrl}; skipping push`);
+          log.info(`Open Notebook unreachable at ${baseUrl}; skipping push`);
           return;
         }
         await pushWikiToNotebook(vaultRoot, pushFlags);
@@ -157,13 +154,13 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
           return null;
         }
       },
-      log,
+      log: (message) => log.info(message),
     },
     { debounceMs: options.debounce ?? 1500, inboxDebounceMs: INBOX_DEBOUNCE_MS }
   );
 
   // ── Startup catch-up sweep ───────────────────────────────────────────────
-  log('Running startup catch-up sweep...');
+  log.info('Running startup catch-up sweep...');
   await engine.start();
 
   // ── Active surveillance ──────────────────────────────────────────────────
@@ -184,7 +181,7 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
   const onFileEvent = (filePath: string) => {
     const kind = classifyWatchPath(vaultRoot, filePath);
     if (kind === 'inbox') {
-      log(`Inbox: ${path.basename(filePath)}`);
+      log.info(`Inbox: ${path.basename(filePath)}`);
       let size: number | null = null;
       try {
         size = fs.statSync(filePath).size;
@@ -198,13 +195,13 @@ async function runWatch(vaultRoot: string, options: WatchOptions): Promise<void>
   };
   watcher.on('add', onFileEvent);
   watcher.on('change', onFileEvent);
-  watcher.on('error', (err) => log(`Watcher error: ${(err as Error).message}`));
+  watcher.on('error', (err) => log.error(`Watcher error: ${(err as Error).message}`));
 
-  log(`Watching ${path.join(vaultRoot, 'inbox')} and ${path.join(vaultRoot, 'wiki')} (Ctrl+C to stop)`);
+  log.info(`Watching ${path.join(vaultRoot, 'inbox')} and ${path.join(vaultRoot, 'wiki')} (Ctrl+C to stop)`);
 
   await new Promise<void>((resolve) => {
     const shutdown = async () => {
-      log('Stopping — waiting for the current run to finish...');
+      log.info('Stopping — waiting for the current run to finish...');
       await watcher.close();
       await engine.stop();
       emitEvent('watch.stopped', watchRunStats(), { scope: 'root' });

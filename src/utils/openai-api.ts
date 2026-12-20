@@ -2,7 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import OpenAI, { APIConnectionTimeoutError, toFile } from 'openai';
 import { config } from './config.js';
+import { createFetchAgent } from './http-agent.js';
 import { orStopped, RunStoppedError, throwIfStopped } from './run-stop.js';
+import { logger } from './logger.js';
+
+const log = logger.withTag('model');
 
 export interface Message {
   role: 'system' | 'user' | 'assistant';
@@ -47,6 +51,8 @@ export function getOpenAI(
       apiKey: safeApiKey,
       timeout: config.modelRequestTimeoutMs,
       maxRetries: 0, // withModelRetries handles retries
+      // Lets `timeout` above apply instead of the 300 s limit of Node's fetch
+      fetchOptions: { dispatcher: createFetchAgent() } as any,
     });
     _clients.set(cacheKey, client);
   }
@@ -125,14 +131,15 @@ async function withModelRetries<T>(label: string, call: () => Promise<T>): Promi
     } catch (e: any) {
       if (e instanceof RunStoppedError) throw e;
       if (e instanceof APIConnectionTimeoutError) timeouts++;
-      // An empty OCR result usually means a blank page, so one retry is enough
-      if (retry >= config.modelMaxRetries || (e.emptyContent && retry >= 1) || timeouts > MAX_TIMEOUT_RETRIES || !isRetryableError(e)) {
-        console.error(`${label} API call failed via OpenAI SDK:`, e.message);
+      // An empty OCR result usually means a blank page, and a cut-off answer is slow and
+      // likely to be cut off again, so one retry is enough for both
+      if (retry >= config.modelMaxRetries || ((e.emptyContent || e.truncated) && retry >= 1) || timeouts > MAX_TIMEOUT_RETRIES || !isRetryableError(e)) {
+        log.error(`${label} API call failed via OpenAI SDK:`, e.message);
         throw e;
       }
       const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
       const delay = isTest ? 0 : retryDelayMs(e, retry);
-      console.warn(
+      log.warn(
         `${label} API call failed (${e.message}). Retry ${retry + 1}/${config.modelMaxRetries} in ${(delay / 1000).toFixed(0)}s...`
       );
       await orStopped(new Promise((resolve) => setTimeout(resolve, delay)));
@@ -173,7 +180,15 @@ export async function callAgenticModel(messages: Message[]): Promise<string> {
       messages: messages as any[],
     });
 
-    const content = response.choices[0]?.message?.content;
+    const choice = response.choices[0];
+    // Saving a cut-off answer would replace a complete page with a partial one
+    if (choice?.finish_reason === 'length') {
+      throw Object.assign(
+        new Error('Invalid LLM response: cut off at the output token limit (finish_reason "length"). Raise max_tokens on the model server'),
+        { truncated: true }
+      );
+    }
+    const content = choice?.message?.content;
     if (!content?.trim()) {
       throw new Error('Invalid LLM response: empty message content');
     }

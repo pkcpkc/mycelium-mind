@@ -7,6 +7,9 @@ import {
   GroupedEntityTask,
   SchemaTemplateInfo,
 } from './compiler-engine.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('retry');
 
 /**
  * An entity card whose compilation failed, with the summaries still to be merged into it.
@@ -42,7 +45,7 @@ export function loadPendingEntities(absoluteWikiRoot: string): PendingEntity[] {
     // Keep the unreadable file for inspection instead of overwriting it on the next save
     const backup = `${file}.invalid`;
     fs.renameSync(file, backup);
-    console.warn(`Could not read pending entity cards (${e.message}). Moved the file to ${backup}.`);
+    log.warn(`Could not read pending entity cards (${e.message}). Moved the file to ${backup}.`);
     return [];
   }
 }
@@ -104,6 +107,7 @@ export async function retryPendingEntities(options: {
   schemaTemplates: Record<string, SchemaTemplateInfo | null>;
   concurrency: number;
   maxSummariesPerBatch: number;
+  maxEntityWords?: number;
   stats: CompilerStats;
   queuedGitCommit: (filePath: string, message: string) => Promise<void>;
   verbose?: boolean;
@@ -121,7 +125,7 @@ export async function retryPendingEntities(options: {
       if (fs.existsSync(path.join(absoluteWikiRoot, 'plugins', 'collections', entry.collection))) {
         kept.push(entry);
       } else {
-        console.warn(`Dropping pending card ${label}: its collection is no longer installed.`);
+        log.warn(`Dropping pending card ${label}: its collection is no longer installed.`);
       }
       continue;
     }
@@ -134,7 +138,7 @@ export async function retryPendingEntities(options: {
         summaryContent: fs.readFileSync(p, 'utf8'),
       }));
     if (sources.length === 0) {
-      console.warn(`Dropping pending card ${label}: its source summaries no longer exist.`);
+      log.warn(`Dropping pending card ${label}: its source summaries no longer exist.`);
       continue;
     }
     tasks.push({ schemaName: entry.collection, entityName: entry.name, sources });
@@ -143,14 +147,12 @@ export async function retryPendingEntities(options: {
   // Every failure of this run is in the queue, so only count the ones that fail again
   for (const schemaName of Object.keys(stats.entitiesFailed)) stats.entitiesFailed[schemaName] = 0;
 
-  if (tasks.length > 0) console.log(`\nRetrying ${tasks.length} entity card(s) that failed earlier...`);
+  if (tasks.length > 0) log.info(`Retrying ${tasks.length} entity card(s) that failed earlier...`);
   const { failures, fatalError } = await compileGroupedEntityTasks({
     ...options,
     tasks,
     commitPrefix: 'Retried',
-    onEntityCompiled: (schemaName, entityName, _sources, duration, idx, total) => {
-      console.log(`[Retry] [${schemaName} ${idx}/${total}] ${entityName} done in ${duration}s`);
-    },
+    progressPrefix: '[retry] ',
   });
   // Failures are queued again with only the summaries that are still missing
   savePendingEntities(absoluteWikiRoot, kept);
@@ -158,6 +160,6 @@ export async function retryPendingEntities(options: {
   if (fatalError) throw fatalError;
 
   if (failures.length > 0) {
-    console.warn(`${failures.length} entity card(s) still failed. They are saved and will be retried on the next sync.`);
+    log.warn(`${failures.length} entity card(s) still failed. They are saved and will be retried on the next sync.`);
   }
 }

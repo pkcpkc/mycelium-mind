@@ -18,6 +18,9 @@ import * as childProcess from 'child_process';
 import { createRequire } from 'module';
 import YAML from 'yaml';
 import { config as modelConfig } from '../utils/config.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('hooks');
 
 const require = createRequire(import.meta.url);
 const { version: mmVersion } = require('../../package.json');
@@ -122,7 +125,7 @@ export function loadHooksConfig(root: string): HooksConfig {
   try {
     raw = YAML.parse(fs.readFileSync(configPath, 'utf8'))?.hooks;
   } catch (e: any) {
-    console.warn(`[hooks] Failed to parse ${configPath}:`, e.message);
+    log.warn(`Failed to parse ${configPath}:`, e.message);
     return { ...DEFAULT_CONFIG, endpoints: [] };
   }
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_CONFIG, endpoints: [] };
@@ -134,7 +137,7 @@ export function loadHooksConfig(root: string): HooksConfig {
     const hasUrl = typeof entry?.url === 'string' && entry.url.trim() !== '';
     const hasScript = typeof entry?.script === 'string' && entry.script.trim() !== '';
     if (hasUrl === hasScript) {
-      console.warn(`[hooks] Endpoint '${name}' must define exactly one of 'url' or 'script'; ignoring it.`);
+      log.warn(`Endpoint '${name}' must define exactly one of 'url' or 'script'; ignoring it.`);
       return;
     }
     const events = entry.events === undefined ? ['*'] : (Array.isArray(entry.events) ? entry.events : [entry.events]).map(String);
@@ -276,7 +279,7 @@ export function emitEvent(type: string, data: Record<string, any> = {}, opts?: {
       if (endpoint.events.some((pattern) => matchesEvent(pattern, type))) enqueue(endpoint, event);
     }
   } catch (e: any) {
-    console.warn(`[hooks] Failed to emit ${type}:`, e.message);
+    log.warn(`Failed to emit ${type}:`, e.message);
   }
 }
 
@@ -284,7 +287,7 @@ function enqueue(endpoint: HookEndpoint, event: HookEvent): void {
   const prev = queues.get(endpoint.name) ?? Promise.resolve();
   const next = prev.then(async () => {
     const result = await deliverToEndpoint(endpoint, event);
-    if (!result.ok) console.warn(`[hooks] ${endpoint.name} ${event.type} failed: ${result.error}`);
+    if (!result.ok) log.warn(`${endpoint.name} ${event.type} failed: ${result.error}`);
   });
   queues.set(endpoint.name, next);
 }

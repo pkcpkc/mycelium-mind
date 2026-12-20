@@ -6,6 +6,9 @@ import matter from 'gray-matter';
 import { asyncPool } from '../utils/async-pool.js';
 import { OpenNotebookClient, NotebookItem } from '../utils/open-notebook-client.js';
 import { NotebookModelsConfig } from './types.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('notebook');
 
 export interface NotebookConfig {
   url?: string;
@@ -66,7 +69,7 @@ export function loadNotebookConfig(vaultRoot: string): NotebookConfig {
         return parsed.notebook as NotebookConfig;
       }
     } catch (e: any) {
-      console.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
+      log.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
     }
   }
   return {};
@@ -206,12 +209,12 @@ export async function resolveTargetNotebook(
   }
 
   // 3. Create notebook automatically if it doesn't exist
-  console.log(`Notebook "${targetName}" does not exist in Open Notebook. Creating it...`);
+  log.info(`Notebook "${targetName}" does not exist in Open Notebook. Creating it...`);
   const created = await client.createNotebook(
     targetName,
     `Synthesized knowledge vault for Mycelium Mind (${vaultName})`
   );
-  console.log(`Created notebook "${targetName}" (ID: ${created.id})`);
+  log.info(`Created notebook "${targetName}" (ID: ${created.id})`);
   return created;
 }
 
@@ -369,11 +372,11 @@ export async function executeSyncMutations(
 
   // 1. Prune removed sources if requested
   if (prune && plan.toPrune.length > 0) {
-    console.log(`\nPruning ${plan.toPrune.length} orphaned source(s)...`);
+    log.info(`Pruning ${plan.toPrune.length} orphaned source(s)...`);
     await asyncPool(concurrency, plan.toPrune, async (item) => {
       if (item.sourceId) {
         await client.deleteSource(item.sourceId);
-        console.log(`  - Deleted orphaned source: ${item.title}`);
+        log.info(`Deleted orphaned source: ${item.title}`);
         // Remove from local cache
         for (const [k, v] of Object.entries(syncState.sources)) {
           if (v.id === item.sourceId) {
@@ -388,7 +391,7 @@ export async function executeSyncMutations(
 
   // 2. Update modified sources (delete old, upload new)
   if (plan.toUpdate.length > 0) {
-    console.log(`\nUpdating ${plan.toUpdate.length} modified document(s)...`);
+    log.info(`Updating ${plan.toUpdate.length} modified document(s)...`);
     await asyncPool(concurrency, plan.toUpdate, async (item) => {
       if (item.sourceId) {
         await client.deleteSource(item.sourceId).catch(() => {});
@@ -407,14 +410,14 @@ export async function executeSyncMutations(
         title: item.title,
       };
       saveSyncState(vaultRoot, syncState);
-      console.log(`  ~ Updated: ${item.relPath} (source: ${created.id})`);
+      log.info(`Updated: ${item.relPath} (source: ${created.id})`);
     });
     saveSyncState(vaultRoot, syncState);
   }
 
   // 3. Add new sources
   if (plan.toAdd.length > 0) {
-    console.log(`\nAdding ${plan.toAdd.length} new document(s)...`);
+    log.info(`Adding ${plan.toAdd.length} new document(s)...`);
     await asyncPool(concurrency, plan.toAdd, async (item) => {
       const originUrl = buildOriginUrl(item.relPath, item.sha256!);
       const bodyWithOrigin = (item.content || '') + `\n\n<!-- mm-origin: ${originUrl} -->\n`;
@@ -430,7 +433,7 @@ export async function executeSyncMutations(
         title: item.title,
       };
       saveSyncState(vaultRoot, syncState);
-      console.log(`  + Added: ${item.relPath} (source: ${created.id})`);
+      log.info(`Added: ${item.relPath} (source: ${created.id})`);
     });
     saveSyncState(vaultRoot, syncState);
   }

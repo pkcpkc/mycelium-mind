@@ -8,6 +8,9 @@ import YAML from 'yaml';
 import { config } from './config.js';
 import { gitCommit, trackEngineWrite } from './git.js';
 import { OKF_VERSION, encodeLinkPath, okfTimestamp, processActor } from '../core/okf.js';
+import { logger } from './logger.js';
+
+const log = logger.withTag('index');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,7 +221,7 @@ export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: st
         trackEngineWrite(cloudFullscreenPath);
         gitCommit(cloudFullscreenPath, `Deleted obsolete ${folderName}-cloud-fullscreen overview page`);
       } catch (e: any) {
-        console.warn(`Failed to clean up ${cloudFullscreenPath}:`, e.message);
+        log.warn(`Failed to clean up ${cloudFullscreenPath}:`, e.message);
       }
     }
   }
@@ -260,7 +263,7 @@ Browse all tags used across the wiki:
   fs.writeFileSync(tagsPath, content, 'utf8');
   trackEngineWrite(tagsPath);
   gitCommit(tagsPath, 'Updated tags overview page');
-  console.log(`Created/updated tags page at ${tagsPath}`);
+  log.info(`Created/updated tags page at ${tagsPath}`);
 }
 
 /**
@@ -315,7 +318,7 @@ ${listItems.join('\n')}
   fs.writeFileSync(indexPath, indexContent, 'utf8');
   trackEngineWrite(indexPath);
   gitCommit(indexPath, 'Updated wiki index');
-  console.log(`Created/updated base wiki index at ${indexPath}`);
+  log.info(`Created/updated base wiki index at ${indexPath}`);
 }
 
 /**

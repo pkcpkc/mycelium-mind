@@ -2,6 +2,9 @@ import * as childProcess from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { emitEvent, toVaultPath } from '../core/hooks.js';
+import { logger } from './logger.js';
+
+const log = logger.withTag('git');
 
 let commitsEnabled = false;
 
@@ -79,11 +82,11 @@ export function gitCommit(filePath: string, message: string): void {
     const status = runGit(['status', '--porcelain', absolutePath], fileDir, 'pipe').trim();
     if (status) {
       runGit(['commit', '-m', message], fileDir, 'ignore');
-      console.log(`Git Commit: "${message}"`);
+      log.info(`Committed "${message}"`);
       emitCommitted(fileDir, message, [toVaultPath(absolutePath)]);
     }
   } catch (e: any) {
-    console.error(`Failed to create git commit for ${filePath}:`, e.message);
+    log.error(`Failed to create git commit for ${filePath}:`, e.message);
   }
 }
 
@@ -137,11 +140,11 @@ export function gitCommitTracked(wikiPath: string, extraPathspecs: string[], mes
     const staged = stagedFiles(absolutePath);
     if (staged.length > 0) {
       runGit(['commit', '-m', message], absolutePath, 'ignore');
-      console.log(`Git Commit: "${message}"`);
+      log.info(`Committed "${message}"`);
       emitCommitted(absolutePath, message, staged);
     }
   } catch (e: any) {
-    console.error(`Failed to create git commit for tracked engine writes:`, e.message);
+    log.error(`Failed to create git commit for tracked engine writes:`, e.message);
   }
 }
 
@@ -179,11 +182,11 @@ export function gitCommitAll(wikiPath: string, pathspec: string, message: string
     const staged = stagedFiles(absolutePath);
     if (staged.length > 0) {
       runGit(['commit', '-m', message], absolutePath, 'ignore');
-      console.log(`Git Commit: "${message}"`);
+      log.info(`Committed "${message}"`);
       emitCommitted(absolutePath, message, staged);
     }
   } catch (e: any) {
-    console.error(`Failed to create git commit for ${pathspec}:`, e.message);
+    log.error(`Failed to create git commit for ${pathspec}:`, e.message);
   }
 }
 
@@ -198,10 +201,10 @@ export function gitCreateBranch(wikiPath: string, branchName: string): void {
     const absolutePath = path.resolve(wikiPath);
     const baseBranch = gitGetCurrentBranch(absolutePath);
     runGit(['checkout', '-b', branchName], absolutePath, 'ignore');
-    console.log(`Git Branch Created and checked out: "${branchName}"`);
+    log.info(`Created and checked out branch "${branchName}"`);
     emitEvent('git.branch.created', { branch: branchName, base_branch: baseBranch });
   } catch (e: any) {
-    console.error(`Failed to create/checkout git branch ${branchName} in ${wikiPath}:`, e.message);
+    log.error(`Failed to create/checkout git branch ${branchName} in ${wikiPath}:`, e.message);
   }
 }
 
@@ -214,16 +217,16 @@ export function gitCreatePR(wikiPath: string, branchName: string): void {
   }
   try {
     const absolutePath = path.resolve(wikiPath);
-    console.log(`Pushing branch ${branchName} to origin...`);
+    log.info(`Pushing branch ${branchName} to origin...`);
     try {
       runGit(['push', '-u', 'origin', branchName], absolutePath, 'inherit');
     } catch (e: any) {
-      console.warn(`Failed to push branch to origin (is a remote configured?):`, e.message);
+      log.warn(`Failed to push branch to origin (is a remote configured?):`, e.message);
       emitEvent('git.pr.failed', { branch: branchName, stage: 'push', error: e.message });
       return;
     }
 
-    console.log(`Creating pull request via GitHub CLI...`);
+    log.info(`Creating pull request via GitHub CLI...`);
     const title = `Ingestion: ${branchName}`;
     // stdout is captured (not inherited) so the PR URL gh prints can be reported to hooks
     const stdio: childProcess.StdioOptions = ['ignore', 'pipe', 'inherit'];
@@ -241,12 +244,12 @@ export function gitCreatePR(wikiPath: string, branchName: string): void {
       );
     }
     const text = output ? output.toString().trim() : '';
-    if (text) console.log(text);
+    if (text) log.info(text);
     const url = text.match(/https?:\/\/\S+/g)?.pop() ?? null;
-    console.log(`Successfully created Pull Request for branch ${branchName}`);
+    log.info(`Successfully created Pull Request for branch ${branchName}`);
     emitEvent('git.pr.created', { branch: branchName, url, title });
   } catch (e: any) {
-    console.error(`Failed to automatically create Pull Request:`, e.message);
+    log.error(`Failed to automatically create Pull Request:`, e.message);
     emitEvent('git.pr.failed', { branch: branchName, stage: 'gh', error: e.message });
   }
 }
@@ -313,7 +316,7 @@ export function gitKeepProgress(wikiPath: string, initialBranch: string, branchN
     runGit(['branch', '-D', branchName], absolutePath, 'ignore');
     return null;
   } catch (e: any) {
-    console.error(`Could not clean up branch ${branchName}:`, e.message);
+    log.error(`Could not clean up branch ${branchName}:`, e.message);
     return branchName;
   }
 }
@@ -332,10 +335,10 @@ export function gitDiscardBranch(wikiPath: string, targetBranch: string, branchN
     runGit(['symbolic-ref', 'HEAD', `refs/heads/${targetBranch}`], absolutePath, 'ignore');
     runGit(['reset', '-q'], absolutePath, 'ignore');
     runGit(['branch', '-D', branchName], absolutePath, 'ignore');
-    console.log(`Returned to branch '${targetBranch}' and deleted aborted branch '${branchName}'.`);
+    log.info(`Returned to branch '${targetBranch}' and deleted aborted branch '${branchName}'.`);
     return true;
   } catch (e: any) {
-    console.error(`Could not discard branch ${branchName}:`, e.message);
+    log.error(`Could not discard branch ${branchName}:`, e.message);
     return false;
   }
 }

@@ -1,4 +1,7 @@
 import YAML from 'yaml';
+import { logger } from './logger.js';
+
+const log = logger.withTag('plugins');
 
 export interface SchemaField {
   key: string;
@@ -146,7 +149,7 @@ export function loadAndInjectSchemaProperties(rawSchemaContent: string, schemaNa
     }
   } catch (err: any) {
     const nameInfo = schemaName ? ` for ${schemaName}` : '';
-    console.error(`Failed to process schema properties${nameInfo}:`, err.message);
+    log.error(`Failed to process schema properties${nameInfo}:`, err.message);
   }
   return rawSchemaContent;
 }

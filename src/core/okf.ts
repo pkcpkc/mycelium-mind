@@ -61,6 +61,39 @@ export function splitFrontmatter(content: string): { frontmatterBlock: string; y
   return { frontmatterBlock: match[0], yaml: match[1], body: content.slice(match[0].length) };
 }
 
+/**
+ * Returns the document without the given frontmatter fields. Used for prompts, so the model does not
+ * have to copy engine-owned fields such as a long `sources` list. Unparseable frontmatter is left as is.
+ */
+export function withoutFrontmatterFields(content: string, fields: string[]): string {
+  const { yaml, body } = splitFrontmatter(content);
+  if (yaml === null) return content;
+  let fm: any;
+  try {
+    fm = YAML.parse(yaml);
+  } catch {
+    return content;
+  }
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm) || !fields.some((f) => f in fm)) return content;
+  for (const field of fields) delete fm[field];
+  return `---\n${YAML.stringify(fm)}---\n${body}`;
+}
+
+/** Reads the `sources` of a page, also when its frontmatter is not valid YAML. */
+export function readSources(content: string): SourceReference[] {
+  const { yaml } = splitFrontmatter(content);
+  if (yaml === null) return [];
+  try {
+    const sources = YAML.parse(yaml)?.sources;
+    return Array.isArray(sources) ? sources.filter((s) => typeof s?.resource === 'string') : [];
+  } catch {
+    return [...yaml.matchAll(/^\s*-?\s*resource:\s*["']?(\/.+?)["']?\s*$/gm)].map((m) => ({
+      resource: m[1],
+      title: path.basename(m[1], m[1].startsWith('/summaries/') ? '.md' : ''),
+    }));
+  }
+}
+
 function mergeSources(existing: unknown, added: SourceReference[]): any[] {
   const result: any[] = [];
   const seen = new Set<string>();

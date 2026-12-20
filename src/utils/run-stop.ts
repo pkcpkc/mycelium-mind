@@ -1,3 +1,7 @@
+import { logger } from './logger.js';
+
+const log = logger.withTag('run');
+
 /**
  * Graceful Ctrl+C for long-running commands: the first signal makes running and future
  * model calls fail with RunStoppedError so the command can save its state; the second
@@ -44,10 +48,10 @@ export async function withStopSignals<T>(fn: () => Promise<T>): Promise<T> {
   stopped = false;
   const onSignal = () => {
     if (stopped) {
-      console.error('\nForced exit. Unsaved progress of this run is lost.');
+      log.error('Forced exit. Unsaved progress of this run is lost.');
       process.exit(130);
     }
-    console.log('\nStopping and saving progress... (press Ctrl+C again to force exit)');
+    log.info('Stopping and saving progress... (press Ctrl+C again to force exit)');
     requestStop();
   };
   process.on('SIGINT', onSignal);

@@ -505,13 +505,14 @@ models:
   tts: "tts"                      # Text-to-Speech model for voice & podcast synthesis
   api_url: "http://127.0.0.1:8000/v1" # Local OpenAI-compatible API endpoint
   max_retries: 4                  # Retries after a failed or empty model response (timeouts: at most 2)
-  request_timeout_ms: 300000      # Timeout per attempt (Node.js itself gives up after 300000)
+  request_timeout_ms: 300000      # Timeout per attempt; raise it for slow local models
 
 # Ingestion pipeline settings (continuous batching on Apple Silicon / local LLM)
 ingestion:
   concurrency: 4                  # Concurrency limit for LLM calls
   inbox_chunk_size: 10            # Process inbox in macro-batches of 10 documents
   max_summaries_per_entity: 5     # Max summaries merged into a single entity update prompt
+  # max_entity_words: 2500        # Optional: word target for large entity cards; condenses them as sources are added (default: no target)
 
 # Settings for generating wiki overviews and charts
 overviews:

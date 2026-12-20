@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { describe, it, expect, vi } from 'vitest';
+import * as os from 'os';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import {
   parseSchemaProperties,
   deduplicateEntityTasks,
@@ -8,7 +10,8 @@ import {
   filterCompanionFiles,
   sanitizeYamlString,
   repairFrontmatterWithLLM,
-  synthesizeSummary
+  synthesizeSummary,
+  compileEntityCard
 } from '../core/compiler-engine.js';
 import { loadIngestionSettings } from '../utils/config.js';
 import { extractArchivedAsset } from '../core/asset-extractor.js';
@@ -103,17 +106,19 @@ tags:
     expect(defaultSettings.concurrency).toBe(4);
     expect(defaultSettings.inboxChunkSize).toBe(10);
     expect(defaultSettings.maxSummariesPerEntity).toBe(5);
+    expect(defaultSettings.maxEntityWords).toBe(0);
 
     // 2. Custom values from config.yml
     fs.writeFileSync(
       path.join(configDir, 'config.yml'),
-      'ingestion:\n  concurrency: 6\n  inbox_chunk_size: 15\n  max_summaries_per_entity: 8\n',
+      'ingestion:\n  concurrency: 6\n  inbox_chunk_size: 15\n  max_summaries_per_entity: 8\n  max_entity_words: 2500\n',
       'utf8'
     );
     const customSettings = loadIngestionSettings(tempDir);
     expect(customSettings.concurrency).toBe(6);
     expect(customSettings.inboxChunkSize).toBe(15);
     expect(customSettings.maxSummariesPerEntity).toBe(8);
+    expect(customSettings.maxEntityWords).toBe(2500);
 
     // 3. parallelPromptExecution: false overrides concurrency to 1
     fs.writeFileSync(
@@ -232,6 +237,69 @@ The European Commission published its annual Rule of Law report.`;
   });
 });
 
+describe('compileEntityCard', () => {
+  let vault: string;
+  const cardPath = () => path.join(vault, 'wiki', 'collections', 'concepts', 'X.md');
+  const writeCard = (text: string) => {
+    fs.mkdirSync(path.dirname(cardPath()), { recursive: true });
+    fs.writeFileSync(cardPath(), text, 'utf8');
+  };
+  const summary = (n: string) => ({
+    summaryTitle: n,
+    summaryPath: path.join(vault, 'wiki', 'summaries', `${n}.md`),
+    summaryContent: `---\ntitle: ${n}\nsources:\n  - resource: /assets/${n}.pdf\nassets:\n  - wiki/assets/${n}.pdf\n---\nText of ${n}`,
+  });
+  const compile = (names: string[], extra = {}) => compileEntityCard({
+    absoluteWikiRoot: vault, schemaName: 'concepts', entityName: 'X', sources: names.map(summary), maxSummariesPerBatch: 1,
+    template: { promptTemplate: '$EXISTING_CONTENT\n$SUMMARY_CONTENT', schemaProperties: '' }, ...extra,
+  });
+  const prompts = () => vi.mocked(callAgenticModel).mock.calls.map(([messages]) => messages.at(-1)!.content);
+  const resources = () => parseFrontmatterFromString(fs.readFileSync(cardPath(), 'utf8')).sources?.map((s: any) => s.resource);
 
+  beforeEach(() => {
+    vault = fs.mkdtempSync(path.join(os.tmpdir(), 'card-'));
+    vi.mocked(callAgenticModel).mockReset().mockResolvedValue('---\ntype: Concept\n---\n# X');
+  });
+  afterEach(() => fs.rmSync(vault, { recursive: true, force: true }));
 
+  it('keeps the source list itself instead of sending it to the model', async () => {
+    writeCard('---\ntype: Concept\nsources:\n  - resource: /summaries/old.md\n    title: old\n---\n# X\nOld text');
+    await compile(['a', 'b']);
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[0]).toContain('Old text');
+    expect(prompts()[0]).toContain('Text of a');
+    for (const prompt of prompts()) expect(prompt).not.toMatch(/resource:|wiki\/assets/);
+    expect(resources()).toEqual(['/summaries/old.md', '/summaries/a.md', '/summaries/b.md']);
+  });
 
+  it('keeps the sources of a card whose frontmatter is invalid', async () => {
+    writeCard('---\ntags:\n  - a\nfoo: [unclosed\nsources:\n  - resource: /summaries/old.md\n    title: old\n---\n# X');
+    await compile(['a']);
+    expect(resources()).toEqual(['/summaries/old.md', '/summaries/a.md']);
+  });
+
+  it('repairs invalid frontmatter of a compiled card', async () => {
+    vi.mocked(callAgenticModel).mockReset()
+      .mockResolvedValueOnce('---\ntype: Concept\ntags: [unclosed\n---\n# X\nBody')
+      .mockResolvedValueOnce('type: Concept\ntags: [closed]');
+    await compile(['a']);
+    const text = fs.readFileSync(cardPath(), 'utf8');
+    expect(parseFrontmatterFromString(text).tags).toEqual(['closed']);
+    expect(text).toContain('Body');
+    expect(resources()).toEqual(['/summaries/a.md']);
+  });
+
+  it('asks for a shorter text only when a card gets near the word target', async () => {
+    const card = (words: number) => writeCard(`---\ntype: Concept\n---\n${'word '.repeat(words)}`);
+    card(120);
+    await compile(['a']);
+    card(50);
+    await compile(['a'], { maxEntityWords: 100 });
+    card(80);
+    await compile(['a'], { maxEntityWords: 100 });
+    card(120);
+    await compile(['a'], { maxEntityWords: 100 });
+    expect(prompts().map((p) => p.includes('below 100 words'))).toEqual([false, false, true, true]);
+    expect(prompts().map((p) => p.includes('condense it while merging'))).toEqual([false, false, false, true]);
+  });
+});

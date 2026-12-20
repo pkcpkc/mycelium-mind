@@ -2,6 +2,9 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { fileURLToPath } from 'url';
 import YAML from 'yaml';
+import { logger } from './logger.js';
+
+const log = logger.withTag('config');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,6 +125,8 @@ export interface IngestionSettings {
   concurrency: number;
   inboxChunkSize: number;
   maxSummariesPerEntity: number;
+  /** Word target for large entity cards; 0 means no target. */
+  maxEntityWords: number;
 }
 
 /**
@@ -131,6 +136,7 @@ export function loadIngestionSettings(absoluteWikiRoot: string): IngestionSettin
   let concurrency = 4;
   let inboxChunkSize = 10;
   let maxSummariesPerEntity = 5;
+  let maxEntityWords = 0;
 
   const configPath = path.join(absoluteWikiRoot, 'config', 'config.yml');
   if (fs.existsSync(configPath)) {
@@ -154,13 +160,15 @@ export function loadIngestionSettings(absoluteWikiRoot: string): IngestionSettin
           } else if (typeof parsed.ingestion.maxSummariesPerEntity === 'number') {
             maxSummariesPerEntity = parsed.ingestion.maxSummariesPerEntity;
           }
+          const words = parsed.ingestion.max_entity_words ?? parsed.ingestion.maxEntityWords;
+          if (typeof words === 'number' && words > 0) maxEntityWords = words;
         }
       }
     } catch (e: any) {
-      console.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
+      log.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
     }
   }
 
-  return { concurrency, inboxChunkSize, maxSummariesPerEntity };
+  return { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords };
 }
 

@@ -28,6 +28,9 @@ import {
 import { addPendingEntities, loadPendingEntities, retryPendingEntities, savePendingEntities, toPendingFailures } from '../core/pending-entities.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, pageExisted, setRunBaseline, toVaultPath, RunHandle } from '../core/hooks.js';
+import { elapsed, logger } from '../utils/logger.js';
+
+const log = logger.withTag('resync');
 
 const GENERATED_DIRS: { dir: string; kind: string }[] = [
   { dir: 'summaries', kind: 'summary' },
@@ -89,7 +92,7 @@ async function runResync(
   await preflightModelCheck();
 
   const wikiDir = path.join(absolutePath, 'wiki');
-  const { concurrency, maxSummariesPerEntity } = loadIngestionSettings(absolutePath);
+  const { concurrency, maxSummariesPerEntity, maxEntityWords } = loadIngestionSettings(absolutePath);
   const { queuedGitCommit, awaitGitCommits } = createGitCommitQueue();
 
   const assetsDirParent = path.join(wikiDir, 'assets');
@@ -108,7 +111,7 @@ async function runResync(
   let snapshot: WikiSnapshot | undefined;
   try {
     if (!fs.existsSync(assetsDirParent)) {
-      console.log('No assets folder found. Cannot resync.');
+      log.info('No assets folder found. Cannot resync.');
       run.skip('no_assets');
       return;
     }
@@ -129,12 +132,12 @@ async function runResync(
 
   // Keep a copy of the current pages, so a failed or stopped resync can restore them
   for (const leftover of listLeftoverSnapshots(absolutePath)) {
-    console.warn(`Found the wiki backup of an interrupted resync: ${leftover}. Delete it if you don't need it.`);
+    log.warn(`Found the wiki backup of an interrupted resync: ${leftover}. Delete it if you don't need it.`);
   }
   snapshot = createWikiSnapshot(absolutePath);
 
   // 1. Clear generated folders
-  console.log('Cleaning generated folders...');
+  log.info('Cleaning generated folders...');
   const pagesBefore = listGeneratedPages(wikiDir);
   setRunBaseline(pagesBefore.keys());
   const clearedDirs = options?.collection
@@ -233,7 +236,7 @@ async function runResync(
           }
         }
       } catch (err: any) {
-        console.warn(`[WARNING] Failed to parse existing summary at ${summaryPath}:`, err.message);
+        log.warn(`Failed to parse existing summary at ${summaryPath}:`, err.message);
       }
     }
   }
@@ -272,12 +275,11 @@ async function runResync(
   }
 
   let summaryIdx = 0;
-  let globalStepIndex = 0;
 
   // 3. Process events chronologically
   for (const event of timelineEvents) {
     if (event.type === 'ingestion') {
-      console.log(`Processing Ingestion Event: ${event.timestamp}`);
+      log.info(`[${event.timestamp}] Processing ingestion...`);
       const processedPath = path.join(assetsDirParent, event.dateFolder, 'processed');
       const sourcesPath = path.join(assetsDirParent, event.dateFolder, 'sources');
 
@@ -311,7 +313,7 @@ async function runResync(
           try {
             if (isFailedTranscription(extracted.rawText)) {
               // Older versions archived a placeholder when OCR/STT failed: read the original again
-              console.log(`Extracting text again from ${file} (failed during ingestion)...`);
+              log.info(`Extracting text again from ${file} (failed during ingestion)...`);
               extracted.rawText = (await extractBinaryText(path.join(processedPath, file), absolutePath)).text;
               fs.writeFileSync(path.join(sourcesPath, `${baseName}_transcription.txt`), extracted.rawText, 'utf8');
             }
@@ -343,7 +345,7 @@ async function runResync(
             if (isNonRecoverableError(e)) {
               throw e;
             }
-            console.error(`LLM synthesis failed for asset ${file}:`, e.message);
+            log.error(`LLM synthesis failed for asset ${file}:`, e.message);
             stats.summariesFailed++;
             emitEvent('summary.failed', { asset: matchingKey, error: e.message });
           }
@@ -351,8 +353,7 @@ async function runResync(
 
         if (summaryItem) {
           summaryIdx++;
-          globalStepIndex++;
-          console.log(`[Step ${globalStepIndex}] [Summaries ${summaryIdx}/${totalSummaries}] Ingested asset: ${path.basename(summaryItem.summaryPath)} (Done in ${((Date.now() - summaryStartTime) / 1000).toFixed(1)}s)`);
+          log.info(`[${event.timestamp}] [summaries ${summaryIdx}/${totalSummaries}] ${path.basename(summaryItem.summaryPath, '.md')} done in ${elapsed(summaryStartTime)}`);
           currentSummaries.push(summaryItem);
         }
       });
@@ -366,9 +367,11 @@ async function runResync(
           schemaTemplates,
           concurrency,
           maxSummariesPerBatch: maxSummariesPerEntity,
+          maxEntityWords,
           absoluteWikiRoot: absolutePath,
           stats,
           commitPrefix: 'Resynced',
+          progressPrefix: `[${event.timestamp}] `,
           queuedGitCommit,
           verbose: options?.verbose,
         });
@@ -376,7 +379,7 @@ async function runResync(
         addPendingEntities(absolutePath, toPendingFailures(failures));
       }
     } else if (event.type === 'override') {
-      console.log(`Processing Override Event: ${event.timestamp}`);
+      log.info(`[${event.timestamp}] Replaying overrides...`);
       const overridesJsonPath = path.join(event.dirPath, 'overrides.json');
       if (!fs.existsSync(overridesJsonPath)) continue;
 
@@ -384,7 +387,7 @@ async function runResync(
       try {
         overridesList = JSON.parse(fs.readFileSync(overridesJsonPath, 'utf8'));
       } catch (err: any) {
-        console.warn(`Failed to read overrides JSON at ${overridesJsonPath}:`, err.message);
+        log.warn(`Failed to read overrides JSON at ${overridesJsonPath}:`, err.message);
         continue;
       }
 
@@ -392,7 +395,7 @@ async function runResync(
         const fullFilePath = path.join(absolutePath, override.file);
         const originalContent = fs.existsSync(fullFilePath) ? fs.readFileSync(fullFilePath, 'utf8') : '';
 
-        console.log(`Re-applying override to ${override.file} via LLM`);
+        log.info(`Re-applying override to ${override.file} via LLM`);
         const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
         const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${override.diff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
 
@@ -412,7 +415,7 @@ async function runResync(
 
           let affectedEntities: Awaited<ReturnType<typeof updateCollectionEntitiesForFile>> = [];
           if (isFmChanged) {
-            console.log(`Frontmatter changed for ${override.file} during override replay. Updating concerned collection entities...`);
+            log.info(`Frontmatter changed for ${override.file} during override replay. Updating concerned collection entities...`);
             affectedEntities = await updateCollectionEntitiesForFile(absolutePath, override.file, newFm, recreatedContent, options?.verbose);
           }
           emitEvent('override.applied', {
@@ -427,7 +430,7 @@ async function runResync(
           if (isNonRecoverableError(e)) {
             throw e;
           }
-          console.error(`Failed to replay override for ${override.file}:`, e.message);
+          log.error(`Failed to replay override for ${override.file}:`, e.message);
           emitEvent('override.skipped', { path: override.file, reason: 'llm_failed', replay: true });
         }
       }
@@ -446,6 +449,7 @@ async function runResync(
     schemaTemplates,
     concurrency,
     maxSummariesPerBatch: maxSummariesPerEntity,
+    maxEntityWords,
     stats,
     queuedGitCommit,
     verbose: options?.verbose,
@@ -481,10 +485,10 @@ async function runResync(
       snapshot.restore();
       const branchDeleted = !!branchName && gitDiscardBranch(absolutePath, initialBranch, branchName);
       snapshot.remove();
-      console.log('\nResync did not finish. The wiki was restored to its state before the run.');
+      log.info('Resync did not finish. The wiki was restored to its state before the run.');
       emitEvent('git.rolled_back', { restored_branch: initialBranch, branch_deleted: branchDeleted ? branchName : null });
     } catch (e: any) {
-      console.error(`Could not restore the wiki: ${e.message}. Your previous pages are in ${snapshot.dir}.`);
+      log.error(`Could not restore the wiki: ${e.message}. Your previous pages are in ${snapshot.dir}.`);
     }
   } else if (branchName) {
     gitKeepProgress(absolutePath, initialBranch, branchName);

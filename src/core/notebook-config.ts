@@ -5,6 +5,9 @@ import { CliFlags, NotebookModelEntryConfig } from './types.js';
 import { loadNotebookConfig } from './notebook-sync.js';
 import { OpenNotebookClient } from '../utils/open-notebook-client.js';
 import { config } from '../utils/config.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('notebook');
 
 export interface ResolvedModelEntry {
   name: string;
@@ -341,7 +344,7 @@ export async function configureNotebookModels(
         credentialId = created.id;
         credentialsCreated++;
       } catch (err: any) {
-        console.warn(`[Open Notebook] Notice when registering credential for ${group.provider}: ${err.message}`);
+        log.warn(`Notice when registering credential for ${group.provider}: ${err.message}`);
       }
     }
 
@@ -355,7 +358,7 @@ export async function configureNotebookModels(
           allRegisteredModels.push(...toRegister);
         }
       } catch (err: any) {
-        console.warn(`[Open Notebook] Notice during model discovery: ${err.message}`);
+        log.warn(`Notice during model discovery: ${err.message}`);
       }
     }
   }
@@ -374,7 +377,7 @@ export async function configureNotebookModels(
   try {
     await client.setDefaultModels(defaultsPayload);
   } catch (err: any) {
-    console.warn(`[Open Notebook] Notice when setting default models: ${err.message}`);
+    log.warn(`Notice when setting default models: ${err.message}`);
   }
 
   // Friendly console summary

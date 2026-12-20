@@ -32,6 +32,7 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "commander": "^15.0.0",
+    "consola": "^3.4.2",
     "gray-matter": "^4.0.3",
     "openai": "^6.44.0",
     "sirv": "^3.0.2",

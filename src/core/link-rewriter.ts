@@ -1,6 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import YAML from 'yaml';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('links');
 
 // Regex patterns
 export const wikilinkRe = /\[\[([^\]]+)\]\]/g;
@@ -251,7 +254,7 @@ export function extractTagsMapping(docsDir: string): { item: { title: string; ur
             }
           }
         } catch (e: any) {
-          console.warn(`Failed to read tags from ${file}: ${e.message}`);
+          log.warn(`Failed to read tags from ${file}: ${e.message}`);
         }
       }
     }

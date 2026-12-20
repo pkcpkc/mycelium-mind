@@ -33,6 +33,9 @@ import {
   type ResolvedNotebookModels,
   type ConfiguredNotebookModelsResult,
 } from '../core/notebook-config.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('notebook');
 
 // Re-export core sync and container utilities for full backward compatibility
 export type {
@@ -97,7 +100,7 @@ async function runNotebookPush(
 
   const client = new OpenNotebookClient({ baseUrl, apiKey });
 
-  console.log(`Checking connection to Open Notebook at ${baseUrl}...`);
+  log.info(`Checking connection to Open Notebook at ${baseUrl}...`);
   const isHealthy = await client.checkHealth();
   if (!isHealthy) {
     throw new Error(
@@ -107,9 +110,9 @@ async function runNotebookPush(
   }
 
   const targetNotebook = await resolveTargetNotebook(client, vaultRoot, { notebookName, notebookId });
-  console.log(`Target Notebook: "${targetNotebook.name}" (ID: ${targetNotebook.id})`);
+  log.info(`Target Notebook: "${targetNotebook.name}" (ID: ${targetNotebook.id})`);
 
-  console.log(`Analyzing vault documents (filter: ${filter})...`);
+  log.info(`Analyzing vault documents (filter: ${filter})...`);
   const plan = await planNotebookSync(
     client,
     targetNotebook.id,
@@ -117,11 +120,11 @@ async function runNotebookPush(
     { filter, force }
   );
 
-  console.log(`\nSync Summary:`);
-  console.log(`  • Unchanged: ${plan.unchanged.length} (skipped, zero re-indexing)`);
-  console.log(`  • To Add:    ${plan.toAdd.length}`);
-  console.log(`  • To Update: ${plan.toUpdate.length}`);
-  console.log(`  • Orphaned:  ${plan.toPrune.length} ${prune ? '(will prune)' : '(ignored, pass --prune to delete)'}`);
+  log.info(`Sync Summary:`);
+  log.info(`  • Unchanged: ${plan.unchanged.length} (skipped, zero re-indexing)`);
+  log.info(`  • To Add:    ${plan.toAdd.length}`);
+  log.info(`  • To Update: ${plan.toUpdate.length}`);
+  log.info(`  • Orphaned:  ${plan.toPrune.length} ${prune ? '(will prune)' : '(ignored, pass --prune to delete)'}`);
 
   const pushedEvent = () => emitEvent('notebook.pushed', {
     notebook: { id: targetNotebook.id, name: targetNotebook.name, url: baseUrl },
@@ -136,24 +139,24 @@ async function runNotebookPush(
 
   if (dryRun) {
     pushedEvent();
-    console.log(`\n[DRY RUN] No changes were made.`);
+    log.info(`[DRY RUN] No changes were made.`);
     if (plan.toAdd.length > 0) {
-      console.log(`\nFiles to add:`);
-      plan.toAdd.forEach((item) => console.log(`  + ${item.relPath} -> "${item.title}"`));
+      log.info(`Files to add:`);
+      plan.toAdd.forEach((item) => log.info(`  + ${item.relPath} -> "${item.title}"`));
     }
     if (plan.toUpdate.length > 0) {
-      console.log(`\nFiles to update:`);
-      plan.toUpdate.forEach((item) => console.log(`  ~ ${item.relPath} (old source: ${item.sourceId})`));
+      log.info(`Files to update:`);
+      plan.toUpdate.forEach((item) => log.info(`  ~ ${item.relPath} (old source: ${item.sourceId})`));
     }
     if (prune && plan.toPrune.length > 0) {
-      console.log(`\nFiles to prune:`);
-      plan.toPrune.forEach((item) => console.log(`  - ${item.relPath} (source: ${item.sourceId})`));
+      log.info(`Files to prune:`);
+      plan.toPrune.forEach((item) => log.info(`  - ${item.relPath} (source: ${item.sourceId})`));
     }
     return;
   }
 
   await executeSyncMutations(client, targetNotebook.id, plan, vaultRoot, { prune, concurrency });
-  console.log(`\n✓ Sync completed successfully!`);
+  log.info(`Sync completed successfully!`);
   pushedEvent();
 }
 
@@ -204,7 +207,7 @@ export async function startNotebookService(flags: CliFlags, wikiPath: string = '
   let dockerActive = isDockerRunning();
   if (!dockerActive) {
     if (isColimaInstalled()) {
-      console.log('Docker daemon is not responding. Starting Colima first...');
+      log.info('Docker daemon is not responding. Starting Colima first...');
       startColima();
       dockerActive = isDockerRunning();
     }
@@ -218,7 +221,7 @@ export async function startNotebookService(flags: CliFlags, wikiPath: string = '
     );
   }
 
-  console.log('Starting Open Notebook containers...');
+  log.info('Starting Open Notebook containers...');
   runDockerCompose(composePath, 'up', ['-d']);
 
   console.log('\n✓ Open Notebook stack started successfully!');
@@ -233,13 +236,13 @@ export async function startNotebookService(flags: CliFlags, wikiPath: string = '
     const apiKey = flags.apiKey || vaultConfig.apiKey || vaultConfig.api_key || process.env.OPEN_NOTEBOOK_API_KEY;
     const client = new OpenNotebookClient({ baseUrl, apiKey });
 
-    console.log('Waiting for Open Notebook API to become ready...');
+    log.info('Waiting for Open Notebook API to become ready...');
     const isReady = await client.waitForReady(30000);
     if (isReady) {
       await configureNotebookModels(client, vaultRoot, flags);
     } else {
-      console.warn('⚠ Timed out waiting for Open Notebook API. Models were not auto-configured.');
-      console.warn('  You can configure models later with: mm notebook configure\n');
+      log.warn('Timed out waiting for Open Notebook API. Models were not auto-configured.');
+      log.warn('You can configure models later with: mm notebook configure');
     }
   }
 }
@@ -251,12 +254,12 @@ export async function stopNotebookService(flags: CliFlags): Promise<void> {
   const composePath = getComposeFilePath();
 
   if (fs.existsSync(composePath)) {
-    console.log('Stopping Open Notebook containers...');
+    log.info('Stopping Open Notebook containers...');
     try {
       runDockerCompose(composePath, 'down');
-      console.log('✓ Open Notebook containers stopped.');
+      log.info('Open Notebook containers stopped.');
     } catch (e: any) {
-      console.warn('Notice when stopping containers:', e.message);
+      log.warn('Notice when stopping containers:', e.message);
     }
   }
 

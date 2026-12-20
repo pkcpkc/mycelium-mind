@@ -68,6 +68,8 @@ export interface IngestionConfig {
   inboxChunkSize?: number;
   max_summaries_per_entity?: number;
   maxSummariesPerEntity?: number;
+  max_entity_words?: number;
+  maxEntityWords?: number;
 }
 
 export interface NotebookModelEntryConfig {

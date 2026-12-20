@@ -12,7 +12,10 @@ import { trackEngineWrite } from '../utils/git.js';
 import { emitEvent, pageExisted, toVaultPath } from './hooks.js';
 import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
-import { agentActor, finalizeEntityCard, okfTimestamp, toBundlePath } from './okf.js';
+import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
+import { elapsed, logger } from '../utils/logger.js';
+
+const log = logger.withTag('compile');
 
 export interface SchemaTemplateInfo {
   promptTemplate: string;
@@ -35,7 +38,7 @@ export function parseSchemaProperties(yamlContent: string): string {
     const parsed = parseSchema(yamlContent);
     return parsed.cleanSchemaYaml;
   } catch (e: any) {
-    console.error('Failed to parse schema YAML:', e.message);
+    log.error('Failed to parse schema YAML:', e.message);
     return '';
   }
 }
@@ -97,7 +100,7 @@ export async function repairFrontmatterWithLLM(
   let currentError = errorMessage;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    console.warn(`[Frontmatter Repair] Attempt ${attempt}/${maxAttempts} to fix malformed YAML via default model...`);
+    log.warn(`Frontmatter repair: Attempt ${attempt}/${maxAttempts} to fix malformed YAML via default model...`);
     try {
       const repairPrompt = `You are a YAML repair specialist. The following YAML frontmatter failed to parse:
 
@@ -120,7 +123,7 @@ Instructions:
       const cleaned = sanitizeYamlString(response);
       const parsed = YAML.parse(cleaned);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        console.log(`[Frontmatter Repair] Successfully repaired YAML frontmatter on attempt ${attempt}.`);
+        log.info(`Frontmatter repair: Successfully repaired YAML frontmatter on attempt ${attempt}.`);
         return parsed;
       }
     } catch (err: any) {
@@ -128,11 +131,11 @@ Instructions:
         throw err;
       }
       currentError = err.message || String(err);
-      console.warn(`[Frontmatter Repair] Attempt ${attempt} failed: ${currentError}`);
+      log.warn(`Frontmatter repair: Attempt ${attempt} failed: ${currentError}`);
     }
   }
 
-  console.error('[Frontmatter Repair] All repair attempts failed. Falling back to empty frontmatter.');
+  log.error('Frontmatter repair: All repair attempts failed. Falling back to empty frontmatter.');
   return {};
 }
 
@@ -179,7 +182,7 @@ export async function synthesizeSummary(
     try {
       frontmatter = YAML.parse(cleanFmStr) || {};
     } catch (e: any) {
-      console.warn(`[Frontmatter Syntax Error] Failed to parse frontmatter: ${e.message}`);
+      log.warn(`Failed to parse frontmatter: ${e.message}`);
       frontmatter = await repairFrontmatterWithLLM(cleanFmStr, e.message);
       frontmatterRepaired = true;
     }
@@ -244,7 +247,7 @@ export function loadCollectionSchemaTemplates(
           targetFields = Array.isArray(promptConfig.fields) ? promptConfig.fields : [promptConfig.fields];
         }
       } catch (e: any) {
-        console.error(`Failed to parse prompt frontmatter for plugin ${schemaName}:`, e.message);
+        log.error(`Failed to parse prompt frontmatter for plugin ${schemaName}:`, e.message);
       }
     }
 
@@ -431,6 +434,45 @@ export function deduplicateEntityTasks(
   return Array.from(groups.values());
 }
 
+/** Share of the word target at which a card starts to get the length instruction. */
+const LENGTH_TARGET_THRESHOLD = 0.7;
+
+/**
+ * Instruction that keeps a large card below the word target, or '' while it is still small.
+ */
+function lengthInstruction(existingContent: string, maxWords: number): string {
+  if (maxWords <= 0) return '';
+  const words = splitFrontmatter(existingContent).body.split(/\s+/).filter(Boolean).length;
+  if (words < maxWords * LENGTH_TARGET_THRESHOLD) return '';
+  return `
+
+## Length Limit (overrides any instruction above to append or to keep everything)
+
+The whole page body must stay below ${maxWords} words. The existing content has about ${words} words${
+    words > maxWords ? ', so condense it while merging' : ''
+  }.
+- Organize by topic, not by source. Group sources that say the same into one statement and cite only the most important or most recent ones.
+- Keep definitions, key facts, and points where sources differ or changed. Drop individual details and repetition first.
+- Keep every required section, and finish the page completely.
+`;
+}
+
+/**
+ * Repairs the frontmatter of a compiled card if it is not valid YAML, so the card keeps its metadata and sources.
+ */
+async function ensureValidFrontmatter(text: string): Promise<string> {
+  const { yaml, body } = splitFrontmatter(text);
+  if (yaml === null) return text;
+  let error = 'Expected a mapping of keys to values';
+  try {
+    const parsed = YAML.parse(yaml);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return text;
+  } catch (e: any) {
+    error = e.message;
+  }
+  return `---\n${YAML.stringify(await repairFrontmatterWithLLM(yaml, error))}---\n${body}`;
+}
+
 /**
  * Compiles or updates a collection entity card via LLM.
  */
@@ -441,12 +483,14 @@ export async function compileEntityCard(options: {
   summaryContent?: string;
   sources?: SummarySourceContext[];
   maxSummariesPerBatch?: number;
+  /** Word target for large cards; 0 or unset means no target. */
+  maxEntityWords?: number;
   /** Absolute paths of the summaries `summaryContent` came from, recorded as OKF `sources`. */
   sourcePaths?: string[];
   template: SchemaTemplateInfo;
   verbose?: boolean;
 }): Promise<{ entityPath: string; compiledText: string; created: boolean; batches: number }> {
-  const { absoluteWikiRoot, schemaName, entityName, summaryContent, sources, maxSummariesPerBatch = 5, template, verbose } = options;
+  const { absoluteWikiRoot, schemaName, entityName, summaryContent, sources, maxSummariesPerBatch = 5, maxEntityWords = 0, template, verbose } = options;
   const wikiDir = path.join(absoluteWikiRoot, 'wiki');
   const collectionFolder = path.join(wikiDir, 'collections', schemaName);
   fs.mkdirSync(collectionFolder, { recursive: true });
@@ -474,17 +518,21 @@ export async function compileEntityCard(options: {
       existingContent = fs.readFileSync(entityPath, 'utf8');
     }
 
+    // The engine keeps the source list itself: copying it would use up the model's output on large cards
+    const existingForPrompt = withoutFrontmatterFields(existingContent, ['sources', 'generated']);
+    const forPrompt = (summary: string) => withoutFrontmatterFields(summary, ['sources', 'assets', 'generated']);
+
     let formattedSummaryContent = '';
     if (batch.length > 0) {
       if (batch.length === 1) {
-        formattedSummaryContent = `### Source: ${batch[0].summaryTitle}\n\n${batch[0].summaryContent}`;
+        formattedSummaryContent = `### Source: ${batch[0].summaryTitle}\n\n${forPrompt(batch[0].summaryContent)}`;
       } else {
         formattedSummaryContent = batch.map((s, idx) => {
-          return `### Source ${idx + 1}: ${s.summaryTitle}\n\n${s.summaryContent}`;
+          return `### Source ${idx + 1}: ${s.summaryTitle}\n\n${forPrompt(s.summaryContent)}`;
         }).join('\n\n---\n\n');
       }
     } else {
-      formattedSummaryContent = summaryContent || '';
+      formattedSummaryContent = forPrompt(summaryContent || '');
     }
 
     const timestamp = okfTimestamp();
@@ -496,14 +544,11 @@ export async function compileEntityCard(options: {
       .replace(/\$SCHEMA/g, evaluatedSchema)
       .replace(/\$VALUE/g, entityName)
       .replace(/\$TIMESTAMP/g, timestamp)
-      .replace(/\$EXISTING_CONTENT/g, existingContent || '(empty)')
-      .replace(/\$SUMMARY_CONTENT/g, formattedSummaryContent);
+      .replace(/\$EXISTING_CONTENT/g, existingForPrompt || '(empty)')
+      .replace(/\$SUMMARY_CONTENT/g, formattedSummaryContent) + lengthInstruction(existingContent, maxEntityWords);
 
     if (verbose) {
-      console.log(`[VERBOSE] Entity prompt for ${entityName} (${schemaName}):`);
-      console.log('--------------------------------------------------');
-      console.log(prompt);
-      console.log('==================================================');
+      log.info(`Prompt for ${entityName} (${schemaName}):\n${prompt}\n${'='.repeat(50)}`);
     }
 
     const systemInstructions = `You are an expert knowledge extraction agent specialized in compiling and updating ${schemaName} entity cards.
@@ -515,6 +560,7 @@ Adhere strictly to the schema specification, link normalization rules, and targe
         { role: 'system', content: systemInstructions },
         { role: 'user', content: prompt }
       ]);
+      rawResponse = await ensureValidFrontmatter(cleanMarkdownResponse(rawResponse));
     } catch (e: any) {
       // Earlier batches are already merged into the card; only the rest needs a retry
       e.remainingSources = sourceBatches.slice(batchIdx).flat();
@@ -525,10 +571,10 @@ Adhere strictly to the schema specification, link normalization rules, and targe
       resource: toBundlePath(path.relative(wikiDir, p)),
       title: path.basename(p, '.md'),
     }));
-    finalCompiledText = finalizeEntityCard(cleanMarkdownResponse(rawResponse), {
+    finalCompiledText = finalizeEntityCard(rawResponse, {
       entityName,
       schemaName,
-      sources: sourceRefs,
+      sources: [...readSources(existingContent), ...sourceRefs],
       at: timestamp,
     });
     fs.writeFileSync(entityPath, finalCompiledText, 'utf8');
@@ -566,12 +612,14 @@ export interface BatchCompileEntitiesOptions {
   schemaTemplates: Record<string, SchemaTemplateInfo | null>;
   concurrency: number;
   maxSummariesPerBatch: number;
+  maxEntityWords?: number;
   absoluteWikiRoot: string;
   stats: CompilerStats;
   commitPrefix?: string;
   queuedGitCommit: (filePath: string, message: string) => Promise<void>;
   verbose?: boolean;
-  onEntityCompiled?: (schemaName: string, entityName: string, sourcesCount: number, durationSec: string, taskIdx: number, totalTasksForSchema: number) => void;
+  /** Put in front of progress lines, since card counts only cover this batch (e.g. `[chunk 2/10] `). */
+  progressPrefix?: string;
 }
 
 /** A card that could not be compiled, with the sources not merged into it yet. */
@@ -618,12 +666,13 @@ export async function compileGroupedEntityTasks(
     schemaTemplates,
     concurrency,
     maxSummariesPerBatch,
+    maxEntityWords,
     absoluteWikiRoot,
     stats,
     commitPrefix = 'Updated',
     queuedGitCommit,
     verbose,
-    onEntityCompiled
+    progressPrefix = ''
   } = options;
 
   const failures: FailedEntityTask[] = [];
@@ -657,6 +706,7 @@ export async function compileGroupedEntityTasks(
         entityName,
         sources,
         maxSummariesPerBatch,
+        maxEntityWords,
         template,
         verbose,
       });
@@ -673,10 +723,10 @@ export async function compileGroupedEntityTasks(
         durationMs: Date.now() - entityStartTime,
       });
       const taskIdx = ++schemaTaskCounts[schemaName];
-      const duration = ((Date.now() - entityStartTime) / 1000).toFixed(1);
-      if (onEntityCompiled) {
-        onEntityCompiled(schemaName, entityName, sources.length, duration, taskIdx, schemaTotalTasks[schemaName]);
-      }
+      log.info(
+        `${progressPrefix}[${schemaName} ${taskIdx}/${schemaTotalTasks[schemaName]}] ${entityName} ` +
+          `(${sources.length} source${sources.length === 1 ? '' : 's'}) done in ${elapsed(entityStartTime)}`
+      );
     } catch (e: any) {
       if (unfinished.delete(groupedTask)) {
         failures.push({ schemaName, entityName, sources: e.remainingSources ?? sources, error: e.message });
@@ -684,7 +734,7 @@ export async function compileGroupedEntityTasks(
       if (isNonRecoverableError(e)) {
         throw e;
       }
-      console.error(`Failed to compile entity ${entityName}:`, e.message);
+      log.error(`Failed to compile entity ${entityName}:`, e.message);
       stats.entitiesFailed[schemaName]++;
       emitEvent('entity.failed', { collection: schemaName, name: entityName, error: e.message });
     }
@@ -708,17 +758,16 @@ export function printCompilerStats(
   totalSummaries: number,
   mode: 'Sync' | 'Resync'
 ): void {
-  console.log(`\n${mode === 'Sync' ? 'Sync pipeline' : 'Resync'} complete.`);
-  console.log(`- Summaries generated: ${stats.summariesSuccess}/${totalSummaries} (${stats.summariesFailed} failed)`);
+  log.info(`${mode === 'Sync' ? 'Sync pipeline' : 'Resync'} complete.`);
+  log.info(`- Summaries generated: ${stats.summariesSuccess}/${totalSummaries} (${stats.summariesFailed} failed)`);
   for (const schemaName of activeSchemas) {
     const totalSchemaTasks = stats.entitiesSuccess[schemaName] + stats.entitiesFailed[schemaName];
     const label = schemaName.charAt(0).toUpperCase() + schemaName.slice(1);
     if (mode === 'Sync') {
-      console.log(`- ${label} compiled: ${stats.entitiesSuccess[schemaName]}/${totalSchemaTasks} (${stats.entitiesFailed[schemaName]} failed)`);
+      log.info(`- ${label} compiled: ${stats.entitiesSuccess[schemaName]}/${totalSchemaTasks} (${stats.entitiesFailed[schemaName]} failed)`);
     } else {
-      console.log(`- ${label} compiled: ${stats.entitiesSuccess[schemaName]} (${stats.entitiesFailed[schemaName]} failed)`);
+      log.info(`- ${label} compiled: ${stats.entitiesSuccess[schemaName]} (${stats.entitiesFailed[schemaName]} failed)`);
     }
   }
-  console.log();
 }
 

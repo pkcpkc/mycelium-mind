@@ -2,6 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import YAML from 'yaml';
 import { parseSchema } from '../utils/schema-parser.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('plugins');
 
 /**
  * Validates a single plugin directory. Throws an Error if validation fails.
@@ -45,11 +48,11 @@ export function checkSinglePlugin(pluginPath: string): void {
     }
 
     if (!meta.title || !meta.title.trim()) {
-      console.warn(`Warning: '${filePath}' $meta is missing a 'title'.`);
+      log.warn(`'${filePath}' $meta is missing a 'title'.`);
     }
 
     if (!meta.description || !meta.description.trim()) {
-      console.warn(`Warning: '${filePath}' $meta is missing a 'description'.`);
+      log.warn(`'${filePath}' $meta is missing a 'description'.`);
     }
 
     let invalidKeysCount = 0;
@@ -59,7 +62,7 @@ export function checkSinglePlugin(pluginPath: string): void {
       const validIdentifierRegex = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
       for (const part of parts) {
         if (!validIdentifierRegex.test(part)) {
-          console.error(`Error: Invalid key/sub-key name '${part}' in field '${field.key}' of '${filePath}'. Key names must be alphanumeric/snake_case and start with a letter or underscore.`);
+          log.error(`Invalid key/sub-key name '${part}' in field '${field.key}' of '${filePath}'. Key names must be alphanumeric/snake_case and start with a letter or underscore.`);
           invalidKeysCount++;
         }
       }
@@ -123,14 +126,14 @@ export function checkSinglePlugin(pluginPath: string): void {
     }
 
     if (missingPlaceholders.length > 0) {
-      console.warn(`Warning: '${promptPath}' does not use the following placeholders: ${missingPlaceholders.join(', ')}`);
+      log.warn(`'${promptPath}' does not use the following placeholders: ${missingPlaceholders.join(', ')}`);
       if (!promptContent.includes('$VALUE')) {
-        console.warn(`Warning: Critical placeholder '$VALUE' is missing from '${promptPath}'. This may prevent identifying the entity name.`);
+        log.warn(`Critical placeholder '$VALUE' is missing from '${promptPath}'. This may prevent identifying the entity name.`);
       }
     }
   }
 
-  console.log(`Plugin checks completed successfully for: ${path.basename(absolutePath)}`);
+  log.info(`Plugin checks completed successfully for: ${path.basename(absolutePath)}`);
 }
 
 /**
@@ -142,7 +145,7 @@ export async function checkPlugins(pluginPath: string): Promise<void> {
   // Detect if target is a wiki vault root containing a plugins/ directory
   const pluginsDir = path.join(absolutePath, 'plugins');
   if (fs.existsSync(pluginsDir) && fs.statSync(pluginsDir).isDirectory()) {
-    console.log(`Wiki vault root detected. Checking all plugins inside 'plugins/collections/' directory...`);
+    log.info(`Wiki vault root detected. Checking all plugins inside 'plugins/collections/' directory...`);
     const collectionsDir = path.join(pluginsDir, 'collections');
     const pluginDirs: string[] = [];
 
@@ -157,26 +160,26 @@ export async function checkPlugins(pluginPath: string): Promise<void> {
     }
 
     if (pluginDirs.length === 0) {
-      console.log('No collection plugins found under plugins/collections/.');
+      log.info('No collection plugins found under plugins/collections/.');
       return;
     }
 
     let hasErrors = false;
     for (const dir of pluginDirs) {
-      console.log(`\nChecking plugin: ${path.basename(dir)}`);
+      log.info(`Checking plugin: ${path.basename(dir)}`);
       try {
         checkSinglePlugin(dir);
       } catch (err: any) {
-        console.error(`Error: Validation failed for plugin '${path.basename(dir)}': ${err.message}`);
+        log.error(`Validation failed for plugin '${path.basename(dir)}': ${err.message}`);
         hasErrors = true;
       }
     }
 
     if (hasErrors) {
-      console.error('\nError: Some plugin checks failed.');
+      log.error('Some plugin checks failed.');
       process.exit(1);
     }
-    console.log('\nAll plugins validated successfully.');
+    log.info('All plugins validated successfully.');
     return;
   }
 
@@ -184,7 +187,7 @@ export async function checkPlugins(pluginPath: string): Promise<void> {
   try {
     checkSinglePlugin(absolutePath);
   } catch (err: any) {
-    console.error(`Error: ${err.message}`);
+    log.error(`${err.message}`);
     process.exit(1);
   }
 }

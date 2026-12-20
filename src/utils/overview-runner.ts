@@ -6,6 +6,9 @@ import { readFrontmatter } from './fs-utils.js';
 import { gitCommit, trackEngineWrite } from './git.js';
 import { emitEvent, pageExisted, toVaultPath } from '../core/hooks.js';
 import { okfTimestamp, processActor } from '../core/okf.js';
+import { logger } from './logger.js';
+
+const log = logger.withTag('overviews');
 
 export interface EntityMetadata {
   name: string;
@@ -126,7 +129,7 @@ export async function runOverviewScript(
         timeoutVal = parsed.overviews.script_timeout_ms;
       }
     } catch (e: any) {
-      console.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
+      log.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
     }
   }
 
@@ -194,7 +197,7 @@ export async function runOverviewScript(
         });
         return true;
       } catch (e: any) {
-        console.error(`Failed to write overview page ${pageName}:`, e.message);
+        log.error(`Failed to write overview page ${pageName}:`, e.message);
         return false;
       }
     },
@@ -211,7 +214,7 @@ export async function runOverviewScript(
   try {
     vm.runInContext(scriptContent, sandbox, { filename: basename, timeout: timeoutVal });
   } catch (e: any) {
-    console.error(`Error executing overview script '${basename}':`, e.stack || e.message);
+    log.error(`Error executing overview script '${basename}':`, e.stack || e.message);
     throw e;
   }
 }

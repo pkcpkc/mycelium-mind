@@ -2,6 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execSync, spawnSync } from 'child_process';
 import { projectRootDir } from './config.js';
+import { logger } from './logger.js';
+
+const log = logger.withTag('notebook');
 
 /**
  * Path to the bundled docker compose file for Open Notebook.
@@ -48,7 +51,7 @@ export function getColimaStatus(): { running: boolean; message: string } {
  * Starts Colima container runtime.
  */
 export function startColima(): void {
-  console.log('Starting Colima runtime (colima start)...');
+  log.info('Starting Colima runtime (colima start)...');
   execSync('colima start', { stdio: 'inherit' });
 }
 
@@ -56,7 +59,7 @@ export function startColima(): void {
  * Stops Colima container runtime.
  */
 export function stopColima(): void {
-  console.log('Stopping Colima runtime (colima stop)...');
+  log.info('Stopping Colima runtime (colima stop)...');
   execSync('colima stop', { stdio: 'inherit' });
 }
 

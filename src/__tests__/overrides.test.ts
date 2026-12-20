@@ -256,7 +256,7 @@ Pioneering AI engineer.
 
     const loggedOutput = logSpy.mock.calls.map(call => call[0] || '').join('\n');
     expect(loggedOutput).toContain('No modified markdown files found in the wiki folder.');
-    expect(loggedOutput).toContain('Notice: You have untracked markdown files in the wiki directory.');
+    expect(loggedOutput).toContain('You have untracked markdown files in the wiki directory.');
     expect(loggedOutput).toContain('git add wiki/');
 
     logSpy.mockRestore();

@@ -11,6 +11,9 @@ import { publishWiki } from './publish.js';
 import { gitCreateBranch, gitCreatePR, enableGitCommits } from '../utils/git.js';
 import { withRun, emitEvent, toVaultPath } from '../core/hooks.js';
 import { normalizeBundleLinks } from '../core/okf.js';
+import { elapsed, logger } from '../utils/logger.js';
+
+const log = logger.withTag('overviews');
 
 /**
  * Re-compiles the overview markdown files and rebuilds folder/root indexes.
@@ -50,7 +53,7 @@ async function runOverviews(
   }
 
   // 1. Compile Overviews
-  console.log('Generating overviews...');
+  log.info('Generating overviews...');
   const overviewsPluginDir = path.join(absolutePath, 'plugins', 'overviews');
   const overviewScripts = fs.existsSync(overviewsPluginDir)
     ? fs.readdirSync(overviewsPluginDir).filter(f => f.endsWith('.js'))
@@ -62,17 +65,17 @@ async function runOverviews(
   for (const script of overviewScripts) {
     overviewIdx++;
     const scriptPath = path.join(overviewsPluginDir, script);
-    console.log(`[Overviews ${overviewIdx}/${totalOverviews}] Running overview script: ${script}`);
+    log.info(`[overviews ${overviewIdx}/${totalOverviews}] Running overview script: ${script}`);
     try {
       await runOverviewScript(scriptPath, wikiDir, sessionGraph);
     } catch (e: any) {
-      console.error(`Overview script ${script} failed:`, e.message);
+      log.error(`Overview script ${script} failed:`, e.message);
       emitEvent('overview.failed', { script, path: toVaultPath(scriptPath), error: e.message });
     }
   }
 
   // 2. Rebuild Indexes
-  console.log('Rebuilding indexes...');
+  log.info('Rebuilding indexes...');
   const schemasDir = path.join(absolutePath, 'plugins', 'collections');
   const activeSchemas = fs.existsSync(schemasDir)
     ? fs.readdirSync(schemasDir).filter(f => fs.statSync(path.join(schemasDir, f)).isDirectory())
@@ -94,12 +97,11 @@ async function runOverviews(
     const indexStartTime = Date.now();
     try {
       indexStepIdx++;
-      console.log(`[Indexes ${indexStepIdx}/${totalIndexes}] Rebuilding index for: ${step.name}`);
       await step.action();
-      console.log(`[Indexes ${indexStepIdx}/${totalIndexes}] Done in ${((Date.now() - indexStartTime) / 1000).toFixed(1)}s`);
+      log.info(`[indexes ${indexStepIdx}/${totalIndexes}] ${step.name} done in ${elapsed(indexStartTime)}`);
       indexResults.push({ name: step.name, ok: true, duration_ms: Date.now() - indexStartTime });
     } catch (e: any) {
-      console.error(`Failed to rebuild index for ${step.name}:`, e.message);
+      log.error(`Failed to rebuild index for ${step.name}:`, e.message);
       indexResults.push({ name: step.name, ok: false, duration_ms: Date.now() - indexStartTime, error: e.message });
     }
   }
@@ -109,15 +111,15 @@ async function runOverviews(
   try {
     const converted = normalizeBundleLinks(wikiDir);
     if (converted.length > 0) {
-      console.log(`Converted wikilinks to OKF Markdown links in ${converted.length} page(s).`);
+      log.info(`Converted wikilinks to OKF Markdown links in ${converted.length} page(s).`);
     }
   } catch (e: any) {
-    console.error('Failed to convert wikilinks to OKF links:', e.message);
+    log.error('Failed to convert wikilinks to OKF links:', e.message);
   }
 
   // 4. Compile static site to HTML if targetHtmlPath is provided
   if (targetHtmlPath && targetHtmlPath.trim()) {
-    console.log(`\nCompiling static site to: ${targetHtmlPath}...`);
+    log.info(`Compiling static site to: ${targetHtmlPath}...`);
     await publishWiki(wikiPath, targetHtmlPath);
   }
 

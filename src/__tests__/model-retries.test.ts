@@ -5,6 +5,7 @@ import { config } from '../utils/config.js';
 
 const client = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
 const reply = (content: string | null) => ({ choices: [{ message: { content } }] }) as any;
+const cutOff = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'length' }] }) as any;
 const ask = () => callAgenticModel([{ role: 'user', content: 'hi' }]);
 
 describe('model call retries', () => {
@@ -25,6 +26,19 @@ describe('model call retries', () => {
     const create = vi.spyOn(client.chat.completions, 'create').mockResolvedValue(reply(''));
     await expect(ask()).rejects.toThrow('empty message content');
     expect(create).toHaveBeenCalledTimes(config.modelMaxRetries + 1);
+  });
+
+  it('rejects answers cut off at the token limit after one retry', async () => {
+    const create = vi.spyOn(client.chat.completions, 'create').mockResolvedValue(cutOff('# Half a pa'));
+    await expect(ask()).rejects.toThrow('cut off at the output token limit');
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the retry when only the first answer was cut off', async () => {
+    vi.spyOn(client.chat.completions, 'create')
+      .mockResolvedValueOnce(cutOff('# Half a pa'))
+      .mockResolvedValueOnce(reply('# Whole page'));
+    expect(await ask()).toBe('# Whole page');
   });
 
   it('retries timeouts at most twice', async () => {

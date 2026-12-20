@@ -483,9 +483,9 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     const loggedLines = logSpy.mock.calls.map(call => call[0]);
     
     // Check that we logged steps for summaries, concepts, overviews, indexes
-    expect(loggedLines.some(line => line && line.includes('[Step 1] [Summaries 1/1]'))).toBe(true);
+    expect(loggedLines.some(line => line && line.includes('[summaries 1/1]'))).toBe(true);
     expect(loggedLines.some(line => line && line.includes('[concepts 1/1]'))).toBe(true);
-    expect(loggedLines.some(line => line && line.includes('[Indexes 1/'))).toBe(true);
+    expect(loggedLines.some(line => line && line.includes('[indexes 1/'))).toBe(true);
     expect(loggedLines.some(line => line && line.includes('Sync pipeline complete.'))).toBe(true);
     expect(loggedLines.some(line => line && line.includes('- Summaries generated: 1/1'))).toBe(true);
 
@@ -495,7 +495,7 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     await resyncWiki(wikiPath);
 
     const resyncLoggedLines = logSpy.mock.calls.map(call => call[0]);
-    expect(resyncLoggedLines.some(line => line && line.includes('[Step 1] [Summaries 1/1]'))).toBe(true);
+    expect(resyncLoggedLines.some(line => line && line.includes('[summaries 1/1]'))).toBe(true);
     expect(resyncLoggedLines.some(line => line && line.includes('Resync complete.'))).toBe(true);
     expect(resyncLoggedLines.some(line => line && line.includes('- Summaries generated: 1/1'))).toBe(true);
 

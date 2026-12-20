@@ -6,6 +6,9 @@ import { projectRootDir } from '../utils/config.js';
 import { getVaultDir } from '../utils/fs-utils.js';
 import { rewriteAllMarkdownLinks, extractTagsMapping } from '../core/link-rewriter.js';
 import { withRun, emitEvent } from '../core/hooks.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('publish');
 
 const compiledAssetsPath = path.join(projectRootDir, 'build/commands/assets');
 const useCompiled = fs.existsSync(compiledAssetsPath);
@@ -66,7 +69,7 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
   }
 
   // 3. Copy wiki contents to docsDir
-  console.log(`Copying wiki files from ${wikiDir} to ${docsDir}...`);
+  log.info(`Copying wiki files from ${wikiDir} to ${docsDir}...`);
   const items = fs.readdirSync(wikiDir);
   for (const item of items) {
     const src = path.join(wikiDir, item);
@@ -109,22 +112,22 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
   if (fs.existsSync(sourceIcon)) {
     fs.mkdirSync(targetIconDir, { recursive: true });
     fs.copyFileSync(sourceIcon, targetIcon);
-    console.log('Copied mycelium icon to build docs assets.');
+    log.info('Copied mycelium icon to build docs assets.');
   } else {
     const defaultIcon = path.join(projectRootDir, 'assets', 'mycelium-mind-icon.png');
     if (fs.existsSync(defaultIcon)) {
       fs.mkdirSync(targetIconDir, { recursive: true });
       fs.copyFileSync(defaultIcon, targetIcon);
-      console.log('Copied default mycelium icon from project root to build docs assets.');
+      log.info('Copied default mycelium icon from project root to build docs assets.');
 
       const vaultIconDir = path.join(vaultRoot, 'config', 'assets');
       if (!fs.existsSync(vaultIconDir)) {
         fs.mkdirSync(vaultIconDir, { recursive: true });
       }
       fs.copyFileSync(defaultIcon, path.join(vaultIconDir, 'mycelium-mind-icon.png'));
-      console.log('Copied default mycelium icon to vault config assets.');
+      log.info('Copied default mycelium icon to vault config assets.');
     } else {
-      console.warn(`Default mycelium icon not found at ${defaultIcon}`);
+      log.warn(`Default mycelium icon not found at ${defaultIcon}`);
     }
   }
 
@@ -143,7 +146,7 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
       ],
     }) || {};
   } catch (e: any) {
-    console.error(`Error loading YAML: ${e.message}, using default configuration.`);
+    log.error(`Error loading YAML: ${e.message}, using default configuration.`);
     configData = {};
   }
 
@@ -321,7 +324,7 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
   rewriteAllMarkdownLinks(docsDir);
 
   // 7. Generate tags.json mapping
-  console.log('Generating tags.json metadata mapping...');
+  log.info('Generating tags.json metadata mapping...');
   const tagsMapping = extractTagsMapping(docsDir);
   const tagsJsonPath = path.join(docsDir, 'tags.json');
   fs.writeFileSync(tagsJsonPath, JSON.stringify({ mappings: tagsMapping }, null, 2), 'utf8');
@@ -332,14 +335,14 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
     venvMkdocs = 'mkdocs';
   }
 
-  console.log(`Building static site to: ${siteDir}`);
+  log.info(`Building static site to: ${siteDir}`);
   try {
     const pageCount = countMarkdownFiles(docsDir);
     execSync(`"${venvMkdocs}" build -f "${buildConfigPath}" -d "${siteDir}"`, { stdio: 'inherit' });
-    console.log(`Success! Site published at ${siteDir}`);
+    log.info(`Success! Site published at ${siteDir}`);
     emitEvent('site.published', { site_dir: siteDir, page_count: pageCount, duration_ms: Date.now() - startTime });
   } catch (e: any) {
-    console.error('Error building MkDocs site:', e.message);
+    log.error('Error building MkDocs site:', e.message);
     throw e;
   } finally {
     if (fs.existsSync(buildDir)) {

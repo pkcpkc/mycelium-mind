@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { callAgenticModel } from '../utils/openai-api.js';
+import { loadIngestionSettings } from '../utils/config.js';
 import {
   getFormattedDateTime,
   parseFrontmatterFromString,
@@ -25,6 +26,9 @@ import {
 import { addPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
 import { SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, toVaultPath, RunHandle } from '../core/hooks.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('overrides');
 
 export interface AffectedEntity {
   collection: string;
@@ -62,6 +66,7 @@ export async function updateCollectionEntitiesForFile(
   const activeSchemas = fs.readdirSync(schemasDir).filter(f => fs.statSync(path.join(schemasDir, f)).isDirectory());
   const schemaTemplates = loadCollectionSchemaTemplates(absolutePath, activeSchemas);
   const targetPath = path.join(absolutePath, file);
+  const { maxEntityWords } = loadIngestionSettings(absolutePath);
 
   const summaryItem = { summaryPath: targetPath, frontmatter: newFm };
   const tasks = extractEntityTasksForSummary(summaryItem, activeSchemas, schemaTemplates);
@@ -71,7 +76,7 @@ export async function updateCollectionEntitiesForFile(
     const template = schemaTemplates[schemaName];
     if (!template) continue;
 
-    console.log(`Compiling entity card standard-way: ${entityName} (${schemaName})`);
+    log.info(`Compiling entity card standard-way: ${entityName} (${schemaName})`);
     const startTime = Date.now();
     try {
       const result = await compileEntityCard({
@@ -80,6 +85,7 @@ export async function updateCollectionEntitiesForFile(
         entityName,
         summaryContent,
         sourcePaths: [targetPath],
+        maxEntityWords,
         template,
         verbose,
       });
@@ -87,7 +93,7 @@ export async function updateCollectionEntitiesForFile(
       emitEntityEvent({ schemaName, entityName, result, sourceSummaries: [targetPath], durationMs: Date.now() - startTime });
       affected.push({ collection: schemaName, name: entityName, path: toVaultPath(result.entityPath) });
     } catch (e: any) {
-      console.error(`Failed to compile entity ${entityName}:`, e.message);
+      log.error(`Failed to compile entity ${entityName}:`, e.message);
       addPendingEntities(absolutePath, [{ schemaName, entityName, summaryPaths: [targetPath], error: e.message }]);
       gitCommit(pendingEntitiesPath(absolutePath), `Queued ${schemaName} entity card for retry: ${entityName}`);
       emitEvent('entity.failed', { collection: schemaName, name: entityName, error: e.message });
@@ -144,21 +150,19 @@ async function runOverrides(
   try {
     modifiedFiles = gitListModifiedMarkdown(absolutePath, 'wiki').filter(file => file.startsWith('wiki/'));
   } catch (err: any) {
-    console.error('Failed to run git diff:', err.message);
+    log.error('Failed to run git diff:', err.message);
     run.skip('git_unavailable');
     return;
   }
 
   if (modifiedFiles.length === 0) {
-    console.log('No modified markdown files found in the wiki folder.');
+    log.info('No modified markdown files found in the wiki folder.');
     run.skip('no_modified_files');
     try {
       const untrackedOutput = gitRead(absolutePath, ['ls-files', '--others', '--exclude-standard', '-z', '--', 'wiki']);
       const hasUntracked = untrackedOutput.split('\0').some(file => file.endsWith('.md'));
       if (hasUntracked) {
-        console.log('\nNotice: You have untracked markdown files in the wiki directory.');
-        console.log('If you want to include them in overrides, please stage them first using:');
-        console.log('  git add wiki/');
+        log.info('You have untracked markdown files in the wiki directory. To include them in overrides, stage them first: git add wiki/');
       }
     } catch {}
     return;
@@ -180,7 +184,7 @@ async function runOverrides(
     try {
       originalContent = gitRead(absolutePath, ['show', `HEAD:${file}`]);
     } catch {
-      console.warn(`Warning: Could not get HEAD content for ${file}. Assuming empty.`);
+      log.warn(`Could not get HEAD content for ${file}. Assuming empty.`);
     }
 
     // Snapshot the edited file alongside its diff, to detect edits made while the LLM runs
@@ -192,7 +196,7 @@ async function runOverrides(
     }
 
     // 3. Re-create the edited document using the LLM with logical-apply prompt
-    console.log(`Re-creating manually edited document via LLM: ${file}`);
+    log.info(`Re-creating manually edited document via LLM: ${file}`);
     const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
     const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${fileDiff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
 
@@ -204,7 +208,7 @@ async function runOverrides(
       ]);
       recreatedContent = cleanMarkdownResponse(response);
     } catch (e: any) {
-      console.error(`LLM logical-apply failed for ${file}:`, e.message);
+      log.error(`LLM logical-apply failed for ${file}:`, e.message);
       skipped(file, 'llm_failed');
       continue;
     }
@@ -212,7 +216,7 @@ async function runOverrides(
     // Never clobber edits made after the diff was taken; the newer edit is picked up next run
     const currentContent = fs.existsSync(fullFilePath) ? fs.readFileSync(fullFilePath, 'utf8') : null;
     if (currentContent !== editedContent) {
-      console.warn(`Skipping ${file}: it changed while being re-created. It will be processed on the next run.`);
+      log.warn(`Skipping ${file}: it changed while being re-created. It will be processed on the next run.`);
       skipped(file, 'changed_during_recreate');
       continue;
     }
@@ -232,7 +236,7 @@ async function runOverrides(
 
     let affectedEntities: AffectedEntity[] = [];
     if (isFmChanged) {
-      console.log(`Frontmatter changed for ${file}. Updating concerned collection entities...`);
+      log.info(`Frontmatter changed for ${file}. Updating concerned collection entities...`);
       affectedEntities = await updateCollectionEntitiesForFile(absolutePath, file, newFm, recreatedContent, options?.verbose);
     }
 

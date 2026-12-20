@@ -13,6 +13,9 @@ const publishAssetsDir = path.join(assetsBaseDir, 'publish');
 const summaryAssetsDir = path.join(assetsBaseDir, 'summary');
 
 import { copyCollection, copyOverview, defaultLibPath } from './library.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('init');
 
 /**
  * Initializes a new wiki structure.
@@ -24,7 +27,7 @@ export async function initWiki(
   const overwrite = options?.overwrite ?? true;
   const includeDefaults = options?.includeDefaults ?? false;
   const absolutePath = path.resolve(wikiPath);
-  console.log(`Initializing wiki folder layout at: ${absolutePath}`);
+  log.info(`Initializing wiki folder layout at: ${absolutePath}`);
 
   // 1. Create directory structures
   const dirs = [
@@ -65,7 +68,7 @@ export async function initWiki(
 
   // 3. Optional default library templates setup
   if (includeDefaults) {
-    console.log('Installing default collections & overviews...');
+    log.info('Installing default collections & overviews...');
     try {
       copyCollection('concepts', absolutePath, defaultLibPath);
       copyCollection('persons', absolutePath, defaultLibPath);
@@ -73,7 +76,7 @@ export async function initWiki(
       copyOverview('timeline', absolutePath, defaultLibPath);
       copyOverview('social-graph', absolutePath, defaultLibPath);
     } catch (e: any) {
-      console.warn('Failed to copy default templates:', e.message);
+      log.warn('Failed to copy default templates:', e.message);
     }
   }
 
@@ -95,7 +98,7 @@ export async function initWiki(
     }
     if (overwrite || !fs.existsSync(targetLogo)) {
       fs.copyFileSync(sourceLogo, targetLogo);
-      console.log('Copied default mycelium icon to config assets.');
+      log.info('Copied default mycelium icon to config assets.');
     }
   }
 
@@ -104,11 +107,11 @@ export async function initWiki(
   if (!fs.existsSync(gitDir)) {
     try {
       execSync('git init', { cwd: absolutePath, stdio: 'ignore' });
-      console.log('Initialized git repository in wiki.');
+      log.info('Initialized git repository in wiki.');
     } catch (e: any) {
-      console.warn(`Failed to initialize git repository in ${absolutePath}:`, e.message);
+      log.warn(`Failed to initialize git repository in ${absolutePath}:`, e.message);
     }
   }
 
-  console.log(`Wiki successfully initialized at: ${absolutePath}`);
+  log.info(`Wiki successfully initialized at: ${absolutePath}`);
 }

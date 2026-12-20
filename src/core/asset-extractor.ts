@@ -6,6 +6,9 @@ import { callOcrModel, callSttModel } from '../utils/openai-api.js';
 import { config } from '../utils/config.js';
 import { ExtractedAssetContent } from './types.js';
 import { emitEvent, toVaultPath } from './hooks.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('extract');
 
 export const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.opus', '.webm', '.wma'];
 
@@ -48,12 +51,12 @@ export async function processPdf(pdfPath: string, tempDir: string): Promise<stri
 
     const pages: string[] = [];
     for (const pageFile of pageFiles) {
-      console.log(`OCRing PDF page: ${pageFile}`);
+      log.info(`OCRing PDF page: ${pageFile}`);
       try {
         pages.push(await ocrImage(path.join(tempDir, pageFile)));
       } catch (e: any) {
         if (!e.emptyContent) throw e;
-        console.warn(`No text found on ${pageFile} of ${path.basename(pdfPath)}. Treating it as a blank page.`);
+        log.warn(`No text found on ${pageFile} of ${path.basename(pdfPath)}. Treating it as a blank page.`);
       }
     }
     if (pages.length === 0) throw new Error('no text found on any page');
@@ -83,7 +86,7 @@ export async function extractBinaryText(
     return { text: await processPdf(filePath, tempPdfDir), extractor: 'pdf-ocr' };
   }
   if (AUDIO_EXTENSIONS.includes(ext)) {
-    console.log(`Transcribing audio file: ${fileName} using STT model (${config.sttModelName})...`);
+    log.info(`Transcribing audio file: ${fileName} using STT model (${config.sttModelName})...`);
     return { text: await transcribeAudio(filePath), extractor: 'stt' };
   }
   return { text: `[Audio/Binary transcription placeholder for ${fileName}]`, extractor: 'placeholder' };

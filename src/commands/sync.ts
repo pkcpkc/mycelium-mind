@@ -27,6 +27,9 @@ import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
+import { elapsed, logger } from '../utils/logger.js';
+
+const log = logger.withTag('sync');
 
 type SyncOptions = {
   pr?: boolean;
@@ -76,7 +79,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
   const inboxDir = path.join(absolutePath, 'inbox');
   if (!fs.existsSync(inboxDir)) {
-    console.log('Inbox directory does not exist. Skipping sync.');
+    log.info('Inbox directory does not exist. Skipping sync.');
     run.skip('inbox_missing');
     return;
   }
@@ -86,7 +89,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   const hasPendingEntities = loadPendingEntities(absolutePath).length > 0;
 
   if (inboxFiles.length === 0 && !hasPendingEntities) {
-    console.log('Inbox is empty. Nothing to sync.');
+    log.info('Inbox is empty. Nothing to sync.');
     run.skip('inbox_empty');
     return;
   }
@@ -95,7 +98,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   run.setStage('preflight');
   await preflightModelCheck();
 
-  const { concurrency, inboxChunkSize, maxSummariesPerEntity } = loadIngestionSettings(absolutePath);
+  const { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords } = loadIngestionSettings(absolutePath);
   const { queuedGitCommit, awaitGitCommits } = createGitCommitQueue();
 
   const wikiDir = path.join(absolutePath, 'wiki');
@@ -121,7 +124,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
 
   const totalSummaries = filesToProcess.length;
   if (totalSummaries === 0 && !hasPendingEntities) {
-    console.log('No inbox files to process. Skipping sync.');
+    log.info('No inbox files to process. Skipping sync.');
     run.skip('inbox_empty');
     return;
   }
@@ -157,12 +160,12 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   }
 
   let completedSummariesCount = 0;
-  let completedEntitiesCount = 0;
 
   for (let chunkIdx = 0; chunkIdx < inboxChunks.length; chunkIdx++) {
     const chunkFiles = inboxChunks[chunkIdx];
-    if (inboxChunks.length > 1) {
-      console.log(`\nProcessing inbox chunk ${chunkIdx + 1}/${inboxChunks.length} (${chunkFiles.length} files, concurrency=${concurrency})...`);
+    const chunkPrefix = inboxChunks.length > 1 ? `[chunk ${chunkIdx + 1}/${inboxChunks.length}] ` : '';
+    if (chunkPrefix) {
+      log.info(`${chunkPrefix}Processing ${chunkFiles.length} files (concurrency=${concurrency})...`);
     }
 
     const chunkProcessedSummaries: {
@@ -220,9 +223,8 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           frontmatterRepaired,
           durationMs: Date.now() - summaryStartTime,
         });
-        const currentStep = ++completedSummariesCount;
-        const duration = ((Date.now() - summaryStartTime) / 1000).toFixed(1);
-        console.log(`[Step ${currentStep}] [Summaries ${currentStep}/${totalSummaries}] ${frontmatter.title} done in ${duration}s`);
+        completedSummariesCount++;
+        log.info(`${chunkPrefix}[summaries ${completedSummariesCount}/${totalSummaries}] ${frontmatter.title} done in ${elapsed(summaryStartTime)}`);
         chunkProcessedSummaries.push({
           summaryPath,
           frontmatter,
@@ -239,7 +241,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
         if (isNonRecoverableError(e)) {
           throw e;
         }
-        console.error(`Failed to ${extracted ? 'summarize' : 'extract text from'} ${file}: ${e.message}. It stays in the inbox for the next sync.`);
+        log.error(`Failed to ${extracted ? 'summarize' : 'extract text from'} ${file}: ${e.message}. It stays in the inbox for the next sync.`);
         stats.summariesFailed++;
         emitEvent('summary.failed', { inbox_file: toVaultPath(filePath), error: e.message });
       }
@@ -264,15 +266,13 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           schemaTemplates,
           concurrency,
           maxSummariesPerBatch: maxSummariesPerEntity,
+          maxEntityWords,
           absoluteWikiRoot: absolutePath,
           stats,
           commitPrefix: 'Updated',
           queuedGitCommit,
           verbose: options?.verbose,
-          onEntityCompiled: (schemaName, entityName, sourcesCount, duration, taskIdx, totalTasksForSchema) => {
-            const currentFinished = ++completedEntitiesCount;
-            console.log(`[Step ${totalSummaries + currentFinished}] [${schemaName} ${taskIdx}/${totalTasksForSchema}] ${entityName} (${sourcesCount} source${sourcesCount > 1 ? 's' : ''}) done in ${duration}s`);
-          }
+          progressPrefix: chunkPrefix,
         }));
       }
 
@@ -310,6 +310,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     schemaTemplates,
     concurrency,
     maxSummariesPerBatch: maxSummariesPerEntity,
+    maxEntityWords,
     stats,
     queuedGitCommit,
     verbose: options?.verbose,
@@ -340,8 +341,8 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     gitCommitTracked(absolutePath, ['wiki/assets'], 'Sync: saved progress of an unfinished run');
   }
   const savedOn = branchName ? gitKeepProgress(absolutePath, initialBranch, branchName) : null;
-  console.log(
-    `\nSync did not finish. Completed work is kept${savedOn ? ` on branch '${savedOn}'` : ''}. Run sync again to continue.`
+  log.info(
+    `Sync did not finish. Completed work is kept${savedOn ? ` on branch '${savedOn}'` : ''}. Run sync again to continue.`
   );
   throw err;
 }

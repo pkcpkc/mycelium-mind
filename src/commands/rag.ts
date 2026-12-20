@@ -3,6 +3,9 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import YAML from 'yaml';
 import { projectRootDir } from '../utils/config.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.withTag('rag');
 
 export interface RagFlags {
   transport?: string;
@@ -29,7 +32,7 @@ export async function ragWiki(wikiPath: string, flags: RagFlags): Promise<void> 
         configRag = parsed.rag;
       }
     } catch (e: any) {
-      console.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
+      log.warn(`Failed to parse config.yml at ${configPath}:`, e.message);
     }
   }
 
@@ -83,7 +86,7 @@ export async function ragWiki(wikiPath: string, flags: RagFlags): Promise<void> 
         fs.writeFileSync(gitignorePath, gitignoreContent, 'utf8');
       }
     } catch (e: any) {
-      console.warn(`Failed to update .gitignore:`, e.message);
+      log.warn(`Failed to update .gitignore:`, e.message);
     }
   }
 
@@ -185,7 +188,7 @@ export async function ragWiki(wikiPath: string, flags: RagFlags): Promise<void> 
   process.on('SIGTERM', () => handleSignal('SIGTERM'));
 
   child.on('error', (err: any) => {
-    console.error('Failed to start knowledge-rag MCP server:', err.message);
+    log.error('Failed to start knowledge-rag MCP server:', err.message);
     if (err.code === 'ENOENT') {
       console.error('\nEnsure knowledge-rag is installed in your python environment:');
       console.error('  uv pip install knowledge-rag   (or: .venv/bin/pip install knowledge-rag)\n');

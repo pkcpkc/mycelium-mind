@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { logger } from './utils/logger.js';
 import { RunStoppedError } from './utils/run-stop.js';
 import { Command } from 'commander';
 import { createRequire } from 'module';
@@ -342,7 +343,7 @@ program.parseAsync().catch(async (err: any) => {
     await flushHooks();
     process.exit(130);
   }
-  console.error(err.stack || err.message);
+  logger.error(err.stack || err.message);
   await flushHooks();
   process.exit(1);
 });
