@@ -27,6 +27,7 @@ import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
+import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('sync');
@@ -247,7 +248,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
       }
     };
     try {
-      await asyncPool(concurrency, chunkFiles, summarizeFile);
+      await asyncPool(concurrency, chunkFiles, (file) => trackWork(file, () => summarizeFile(file)));
     } catch (e: any) {
       fatalError = e;
     }

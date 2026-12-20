@@ -50,6 +50,8 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 
 **Cards that get too long**: If the answer for a card is cut off at the model's output limit, it is requested again with a word limit. Set `ingestion.max_entity_words` to keep cards short from the start.
 
+**Slow models**: If nothing is logged for 30 seconds, a `Still working on ...` line lists the files and cards in progress and how long they have been running.
+
 **Unreadable files**: If OCR, transcription or summarizing fails, the file stays in `inbox/` and is tried again on the next `sync`. Reading PDFs requires `pdftoppm` (poppler).
 
 **Stopping and resuming**: Press Ctrl+C once to stop. Finished summaries and cards are kept, unfinished cards are queued, and files without a summary stay in `inbox/`. With PRs enabled, the progress is committed on the sync branch, which stays checked out. Run `mm sync` again to continue. The same happens when a run ends with a fatal error. A second Ctrl+C exits immediately without saving.
@@ -95,14 +97,14 @@ mm resync --collection persons
 
 ### `lint [wiki-path] [options]`
 
-Finds broken, incomplete and missing pages. It only reads files and needs no model. Exits with code `1` if there are errors; warnings alone do not fail.
+Finds broken, incomplete and missing pages. It only reads files and needs no model. Exits with code `1` if there are errors; warnings and hints alone do not fail.
 
 | Category | Finds | Severity | How `--fix` repairs it |
 | :--- | :--- | :--- | :--- |
 | `yaml` | Frontmatter that is missing or not valid YAML | error | In code if possible, otherwise with the model. The text stays as it is. |
 | `metadata` | Pages without any field from the model (error), or without some required fields of the schema (warning) | error / warning | The model writes the frontmatter again from the text. The text stays as it is. |
 | `cutoff` | Text that looks cut off. This is a guess. | warning | Summaries are written again from the archived file, cards are compiled again from their summaries. |
-| `queued` | Entity cards that failed to compile | error | Compiles them, also after 3 failed runs. |
+| `queued` | Entity cards that are waiting to be compiled (hint), or failed in 3 runs (error) | hint / error | Compiles them. `--fix all` only takes the ones that failed in 3 runs, because the next `sync` compiles the others, also with an empty inbox. |
 | `unsummarized` | Archived files without a summary | error | Writes the summary and compiles its cards. |
 
 When a summary is fixed, entity cards that were never compiled from it are compiled too.

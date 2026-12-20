@@ -22,8 +22,8 @@ export type LintCategory = keyof typeof LINT_CATEGORIES;
 
 export interface LintIssue {
   category: LintCategory;
-  /** Only errors make `mm lint` fail. */
-  severity: 'error' | 'warning';
+  /** Only errors make `mm lint` fail. A hint is work the next `mm sync` does anyway. */
+  severity: 'error' | 'warning' | 'hint';
   /** Vault-relative path of the page, or of the archived file for `unsummarized`. */
   path: string;
   message: string;
@@ -193,9 +193,9 @@ export function lintVault(root: string): LintIssue[] {
   for (const entry of loadPendingEntities(root)) {
     issues.push({
       category: 'queued',
-      severity: 'error',
+      severity: isRetryable(entry) ? 'hint' : 'error',
       path: `wiki/collections/${entry.collection}/${toSafeFilename(entry.name)}`,
-      message: `${isRetryable(entry) ? 'Retried on the next sync' : 'No longer retried automatically'}: ${entry.error.split('\n')[0]}`,
+      message: `${isRetryable(entry) ? 'Compiled on the next sync' : 'No longer retried by sync'}: ${entry.error.split('\n')[0]}`,
     });
   }
   issues.push(...findUnsummarized(root, summaries));

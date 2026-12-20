@@ -372,6 +372,24 @@ This runs the automated multimodal compilation pipeline:
 5. **Overviews & MOCs**: Executes sandboxed overview scripts and regenerates tag indexes and relationship graphs.
 6. **Git Versioning**: Automatically commits the resulting changes to the vault's local Git repository.
 
+**If something fails**, nothing is lost and no page is saved without its metadata:
+- Invalid YAML frontmatter is repaired in code where possible, otherwise by the model.
+- Files that could not be summarized stay in `inbox/`. Entity cards that could not be compiled are queued, and their old version stays.
+- Run `mm sync` again to continue, even with an empty inbox. Queued cards are retried in up to 3 runs.
+
+### 5. Check and Repair the Wiki (`mm lint`)
+
+`mm lint` finds invalid or incomplete frontmatter, pages that look cut off, entity cards that failed to compile, and archived files without a summary. It only reads files and needs no model:
+
+```bash
+mm lint ./my-first-wiki                          # report problems
+mm lint ./my-first-wiki --fix yaml               # fix one category
+mm lint ./my-first-wiki --fix "wiki/collections/concepts/Deep Learning.md"   # fix one page
+mm lint ./my-first-wiki --fix all                # fix everything that sync does not handle
+```
+
+Most invalid YAML is fixed without a model; `--fix` uses the model for the rest. Like `sync`, it creates a branch and a pull request unless you add `--no-pr`. See the [CLI reference](docs/cli.md#lint-wiki-path-options) for all categories.
+
 
 ## 🔎 Search Without a Server (`mm-wiki`)
 
@@ -537,6 +555,7 @@ There are about 35 events, covering:
 - git commits and PRs
 - site publishing and Open Notebook pushes
 - contradictions
+- lint repairs
 - watch mode
 
 Check your setup with `mm hooks list` and `mm hooks test`. See the [**Event Hooks guide**](docs/hooks.md) for configuration, delivery semantics, the full event catalog and recipes.
@@ -549,6 +568,8 @@ For the most efficient and robust workflow, follow these best practices when man
 2. **Inbox Ingestion & Sync**: Drop raw documents into the `inbox/` directory and run `mm sync`. By default, this compiles changes on a separate git branch and automatically creates a pull request (use `--no-pr` to disable).
 3. **Browsing & Publishing**: Compile your static wiki site using `mm publish` to deploy anywhere (e.g., GitHub Pages), or use **Obsidian** locally to browse your interactive graph and markdown pages.
 4. **Manual Edits & Overrides**: If you edit your markdown pages manually or via Obsidian, run `mm overrides` (use `--no-pr` to skip branch/PR creation). This updates the frontmatter and concerned collection entities according to your changes, and preserves them to be correctly replayed during any future `mm resync`.
+5. **Regular Checks**: Run `mm lint` after large syncs. It exits with code `1` if there are errors, so it also works in CI.
+6. **Large Entity Cards**: If cards get so long that the model cuts them off, set `ingestion.max_entity_words` (e.g. `2500`) in `config/config.yml` to keep them condensed.
 
 ---
 

@@ -43,6 +43,7 @@ import {
   gitListModifiedMarkdown,
   trackEngineWrite,
 } from '../utils/git.js';
+import { trackWork } from '../utils/heartbeat.js';
 import { logger } from '../utils/logger.js';
 import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
@@ -80,7 +81,9 @@ export async function lintWiki(wikiPath: string, options: LintOptions = {}): Pro
 
 const countErrors = (issues: LintIssue[]) => issues.filter((i) => i.severity === 'error').length;
 
-function printIssues(issues: LintIssue[]): void {
+function printIssues(all: LintIssue[]): void {
+  const issues = all.filter((i) => i.severity !== 'hint');
+  const waiting = all.length - issues.length;
   for (const [category, title] of Object.entries(LINT_CATEGORIES)) {
     const found = issues.filter((i) => i.category === category);
     if (found.length === 0) continue;
@@ -92,10 +95,13 @@ function printIssues(issues: LintIssue[]): void {
     issues.length === 0 ? 'No problems found.' : `\n${errors} error(s), ${issues.length - errors} warning(s).`
   );
   if (issues.length > 0) console.log('Fix them with `mm lint [wiki-path] --fix all`, or name categories or page paths instead of `all`.');
+  if (waiting > 0) {
+    console.log(`Hint: ${waiting} entity card(s) are waiting to be compiled. The next \`mm sync\` does that, also with an empty inbox.`);
+  }
 }
 
 /**
- * Turns the --fix targets into a filter. Throws on a target that is neither a category nor a file.
+ * Turns the --fix targets into a filter. `all` leaves out the cards the next sync compiles anyway. Throws on a target that is neither a category nor a file.
  */
 export function createSelector(root: string, targets: string[]): (issue: LintIssue) => boolean {
   const categories = new Set<string>();
@@ -123,7 +129,7 @@ export function createSelector(root: string, targets: string[]): (issue: LintIss
       paths.add(match.rel);
     }
   }
-  return (issue) => all || categories.has(issue.category) || paths.has(normalizePath(issue.path));
+  return (issue) => (all && issue.severity !== 'hint') || categories.has(issue.category) || paths.has(normalizePath(issue.path));
 }
 
 async function runFix(
@@ -304,7 +310,7 @@ async function fixIssues(
     await asyncPool(settings.concurrency, items, async (issue) => {
       throwIfStopped();
       try {
-        await fix(issue);
+        await trackWork(issue.path, () => fix(issue));
         log.info(`[${label} ${++done}/${items.length}] ${issue.path} done`);
       } catch (e: any) {
         if (isNonRecoverableError(e)) throw e;

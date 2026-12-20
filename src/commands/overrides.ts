@@ -27,6 +27,7 @@ import {
 import { addPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
 import { SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, toVaultPath, RunHandle } from '../core/hooks.js';
+import { trackWork } from '../utils/heartbeat.js';
 import { logger } from '../utils/logger.js';
 
 const log = logger.withTag('overrides');
@@ -58,10 +59,10 @@ export async function applyDiffWithLLM(originalContent: string, diff: string, fi
   const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
   const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${diff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
   const response = cleanMarkdownResponse(
-    await callAgenticModel([
+    await trackWork(file, () => callAgenticModel([
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
-    ])
+    ]))
   );
   // Pages such as index.md have no frontmatter
   if (!originalContent.startsWith('---') && !response.startsWith('---')) return response;

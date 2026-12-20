@@ -14,6 +14,7 @@ import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
 import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
 import { parseYamlMapping, repairYamlLocally } from './yaml-repair.js';
+import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('compile');
@@ -563,10 +564,7 @@ export async function ensureValidFrontmatter(
   return `---\n${YAML.stringify(frontmatter)}---\n${page.body}`;
 }
 
-/**
- * Compiles or updates a collection entity card via LLM.
- */
-export async function compileEntityCard(options: {
+export interface CompileCardOptions {
   absoluteWikiRoot: string;
   schemaName: string;
   entityName: string;
@@ -579,7 +577,23 @@ export async function compileEntityCard(options: {
   sourcePaths?: string[];
   template: SchemaTemplateInfo;
   verbose?: boolean;
-}): Promise<{ entityPath: string; compiledText: string; created: boolean; batches: number }> {
+}
+
+export interface CompiledCard {
+  entityPath: string;
+  compiledText: string;
+  created: boolean;
+  batches: number;
+}
+
+/**
+ * Compiles or updates a collection entity card via LLM.
+ */
+export function compileEntityCard(options: CompileCardOptions): Promise<CompiledCard> {
+  return trackWork(`${options.schemaName}/${options.entityName}`, (setStep) => compileCard(options, setStep));
+}
+
+async function compileCard(options: CompileCardOptions, setStep: (step: string) => void): Promise<CompiledCard> {
   const { absoluteWikiRoot, schemaName, entityName, summaryContent, sources, maxSummariesPerBatch = 5, maxEntityWords = 0, template, verbose } = options;
   const wikiDir = path.join(absoluteWikiRoot, 'wiki');
   const collectionFolder = path.join(wikiDir, 'collections', schemaName);
@@ -603,6 +617,7 @@ export async function compileEntityCard(options: {
   let finalCompiledText = '';
 
   for (const [batchIdx, batch] of sourceBatches.entries()) {
+    if (sourceBatches.length > 1) setStep(`part ${batchIdx + 1}/${sourceBatches.length}`);
     let existingContent = '';
     if (fs.existsSync(entityPath)) {
       existingContent = fs.readFileSync(entityPath, 'utf8');

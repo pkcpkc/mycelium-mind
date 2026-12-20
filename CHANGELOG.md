@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- While the model is busy and nothing else is logged for 30 seconds, a `Still working on ...` line lists the running files and cards with their duration.
+
+### Changed
+- More invalid YAML frontmatter is fixed without a model call: missing spaces after a list dash or key, text with colons or quotes over several lines, values that start with Markdown, and wrong indentation in block scalars.
+- `mm lint` shows cards that the next `sync` compiles as a hint instead of errors, and `--fix all` leaves them to `sync`. `--fix queued` still compiles them.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added

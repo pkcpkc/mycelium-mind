@@ -27,6 +27,7 @@ import {
 import { addPendingEntities, loadPendingEntities, retryPendingEntities, savePendingEntities, toPendingFailures } from '../core/pending-entities.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, pageExisted, setRunBaseline, toVaultPath, RunHandle } from '../core/hooks.js';
+import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('resync');
@@ -289,7 +290,7 @@ async function runResync(
 
       const currentSummaries: { summaryPath: string; frontmatter: SummaryFrontmatter }[] = [];
 
-      await asyncPool(concurrency, filesToProcess, async (file) => {
+      const summarizeFile = async (file: string) => {
         throwIfStopped();
         const ext = path.extname(file).toLowerCase();
         const baseName = path.basename(file, ext);
@@ -349,7 +350,8 @@ async function runResync(
           log.info(`[${event.timestamp}] [summaries ${summaryIdx}/${totalSummaries}] ${path.basename(summaryItem.summaryPath, '.md')} done in ${elapsed(summaryStartTime)}`);
           currentSummaries.push(summaryItem);
         }
-      });
+      };
+      await asyncPool(concurrency, filesToProcess, (file) => trackWork(file, () => summarizeFile(file)));
 
       // Extract, deduplicate, and compile entity pages for this ingestion event with bounded concurrency
       if (currentSummaries.length > 0) {

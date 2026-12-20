@@ -15,6 +15,10 @@ export function formatLogTime(date: Date): string {
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+let lastLog = 0;
+/** Time of the last printed log line in ms, or 0. */
+export const lastLogTime = () => lastLog;
+
 /**
  * Logger for everything that reports on running work. Prints `<time> <level> [tag] message`,
  * with warnings and errors on stderr. Use `logger.withTag('name')` per area.
@@ -27,6 +31,7 @@ export const logger = createConsola({
   reporters: [
     {
       log({ type, tag, date, args }) {
+        lastLog = Date.now();
         const label = LABELS[type] ?? INFO;
         const isProblem = type in LABELS;
         const stream = isProblem ? process.stderr : process.stdout;

@@ -62,7 +62,7 @@ describe('mm lint', () => {
     put(SUMMARY, `---\ntype: Summary\ntitle: Doc\nfindings: "a „b" c"\n${origin}---\n# Doc\nText.`);
     put(CARD, '---\ntype: Concept\ntitle: Deep Learning\n---\n# Deep Learning\nText with **bold');
     put('wiki/assets/20260102-000000/processed/lost.md', 'raw');
-    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom' }]);
+    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom', attempts: 3 }]);
     const before = read(SUMMARY);
     expect(found().sort()).toEqual([
       `cutoff warning ${CARD}`,
@@ -113,12 +113,23 @@ describe('mm lint', () => {
     const broken = '---\ntype: Concept\ntitle: T\n---\n# T\nText.';
     put('wiki/collections/concepts/A.md', broken);
     put('wiki/collections/concepts/B.md', broken);
-    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom' }]);
+    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom', attempts: 3 }]);
     await fix('yaml');
     expect(callAgenticModel).not.toHaveBeenCalled();
     await fix('wiki/collections/concepts/A.md');
     expect(found()).toEqual(['metadata error wiki/collections/concepts/B.md', 'queued error wiki/collections/persons/Ada.md']);
     await fix('all');
+    expect(found()).toEqual([]);
+  });
+
+  it('leaves waiting cards to sync unless they are selected', async () => {
+    addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom' }]);
+    expect(await lintWiki(vault)).toBe(0);
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('Hint: 1 entity card(s) are waiting');
+    await fix('all');
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    expect(found()).toEqual(['queued hint wiki/collections/persons/Ada.md']);
+    await fix('queued');
     expect(found()).toEqual([]);
   });
 
