@@ -188,7 +188,7 @@ export function buildBundleLinkIndex(wikiDir: string): Map<string, string[]> {
   return index;
 }
 
-function resolveWikilinkTarget(target: string, fileRel: string, index: Map<string, string[]>): string | null {
+export function resolveWikilinkTarget(target: string, fileRel: string, index: Map<string, string[]>): string | null {
   const all = index.get(target.trim().toLowerCase().replace(/\.md$/, ''));
   if (!all || all.length === 0) return null;
   // A page mentioning its own name (a summary about a person) means the other page, not itself

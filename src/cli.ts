@@ -186,6 +186,18 @@ program
     await ragWiki(wikiPath, opts);
   });
 
+// ─── skill ───────────────────────────────────────────────────────────────────
+program
+  .command('skill')
+  .description('Install the mm-wiki agent skill, so agents can search the wiki without a server')
+  .argument('[wiki-path]', 'target wiki directory', '.')
+  .option('-d, --dir <path>', 'skills folder, relative to the wiki (e.g. .claude/skills)', '.agents/skills')
+  .option('-f, --force', 'overwrite an installed skill')
+  .action(async (wikiPath: string, opts: { dir: string; force?: boolean }) => {
+    const { skillWiki } = await import('./commands/skill.js');
+    skillWiki(wikiPath, opts);
+  });
+
 // ─── notebook ────────────────────────────────────────────────────────────────
 const notebookCmd = program
   .command('notebook')

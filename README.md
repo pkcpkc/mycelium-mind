@@ -373,6 +373,25 @@ This runs the automated multimodal compilation pipeline:
 6. **Git Versioning**: Automatically commits the resulting changes to the vault's local Git repository.
 
 
+## 🔎 Search Without a Server (`mm-wiki`)
+
+`mm-wiki` searches and reads the compiled wiki straight from its Markdown files. It needs no server, Python, index or model, and it never writes:
+
+```bash
+mm-wiki search "sovereign rating" --vault ./my-first-wiki
+mm-wiki get "Sovereign Rating" --vault ./my-first-wiki
+```
+
+To let AI agents use it, install its skill into the vault:
+
+```bash
+mm skill ./my-first-wiki                        # .agents/skills/mm-wiki
+mm skill ./my-first-wiki --dir .claude/skills   # for Claude Code
+```
+
+It matches words, not meaning. For semantic search, use the RAG server below. See the [CLI reference](docs/cli.md#mm-wiki-command).
+
+
 ## 🔌 Semantic Search & AI Integration (MCP / RAG)
 
 Mycelium Mind features a built-in **Model Context Protocol (MCP)** server that exposes your offline wiki as an active semantic vector database. This allows AI assistants in clients like **OpenCode**, **Cursor**, or **Claude Desktop** to search and reference your wiki directly.

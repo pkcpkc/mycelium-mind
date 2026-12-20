@@ -32,4 +32,13 @@ fs.copyFileSync(
 );
 copyDir('src/commands/assets', 'build/commands/assets');
 copyDir('library', 'build/library');
+
+// 5. Write the mm-wiki OpenAPI contract and its skill's command reference
+console.log('Generating the mm-wiki contract and skill reference...');
+const { writeCli } = await import('openapi-cli-kit');
+const { wikiCliEntry } = await import('../build/wiki-cli/entry.js');
+writeCli(wikiCliEntry);
+
+// 6. tsc drops the executable bit, which breaks the bins when the package is npm-linked
+for (const bin of ['build/cli.js', 'build/wiki-cli/bin.js']) fs.chmodSync(bin, 0o755);
 console.log('Build completed successfully!');

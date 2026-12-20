@@ -12,6 +12,19 @@ The underlying integration is powered by `knowledge-rag` (a semantic vector sear
 
 ---
 
+## ⚖️ RAG Server or `mm-wiki`?
+
+| | `mm rag` (MCP) | [`mm-wiki`](cli.md#mm-wiki-command) (CLI and skill) |
+| --- | --- | --- |
+| **Finds** | Pages by meaning and by words | Pages by words, beginnings of words and small typos |
+| **Needs** | Python environment, embedding model, index in `.rag/`, a running process | Only the Markdown files |
+| **Works with** | MCP clients, including chat apps without a shell | Agents that can run shell commands, and people |
+| **Changes the wiki** | Has tools that can | Never |
+
+Start with `mm-wiki`. Use `mm rag` if questions are often worded differently from the wiki, or in another language.
+
+---
+
 ## 🛠️ Exposing Your Wiki via `mm rag`
 
 The `mm rag` command reads your vault's `config/config.yml`, dynamically configures a vector database folder (`.rag/`), and spawns the RAG server process.

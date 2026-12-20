@@ -339,6 +339,41 @@ First start the server via `mm rag` in the terminal, then configure the client:
 
 ---
 
+### `skill [wiki-path] [options]`
+
+Installs the `mm-wiki` agent skill into a vault, so AI agents working there can search the wiki with [`mm-wiki`](#mm-wiki-command).
+
+| Option | Description |
+| :--- | :--- |
+| `-d, --dir <path>` | Skills folder, relative to the vault (default `.agents/skills`; use `.claude/skills` for Claude Code). |
+| `-f, --force` | Overwrite an installed skill, e.g. after an update. |
+
+### `mm-wiki <command>`
+<a id="mm-wiki-command"></a>
+
+A separate, read-only command that searches the compiled `wiki/` folder directly, without the RAG server.
+
+| Command | Description |
+| :--- | :--- |
+| `search <query>` | Pages by words, best first, with the best passage of each. Words in double quotes must stand together. |
+| `get <page>` | A page, or one `--section` of it. Pages are named by path, title or alias. |
+| `list` | Pages by `--category`, `--type`, `--tag` or `--status`. |
+| `categories` | The categories, types and tags in use. |
+| `similar <page>` | Related pages, with the reasons. |
+| `links <page>` | Outgoing links, backlinks and links to missing pages. |
+| `stats` | Page counts, missing pages and invalid frontmatter. |
+
+```bash
+mm-wiki search '"interest rate" policy' --category concepts --limit 5 --json
+```
+
+- **Vault**: `--vault`, else `MM_VAULT`, else the nearest folder with a `wiki/` from the current one upwards.
+- **Output**: text, or JSON with `--json`. Errors go to stderr.
+- **Exit codes**: `0` done (also when nothing is found), `1` wrong usage or no vault, `2` no such page or section, `3` several pages with that name.
+- **Not searched**: `wiki/assets/` (archived originals and transcripts), indexes, the tag page, relation clouds and `-graphic` overviews.
+
+All flags: `mm-wiki <command> --help`, or the [command reference](https://github.com/pkcpkc/mycelium-mind/blob/main/skills/mm-wiki/references/commands.md).
+
 ### `notebook <subcommand> [options]`
 
 Integrates Mycelium Mind with [Open Notebook](https://github.com/lfnovo/open-notebook), an open-source, self-hosted alternative to Google's NotebookLM.

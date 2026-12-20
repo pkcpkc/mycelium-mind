@@ -11,13 +11,15 @@
     "build",
     "assets",
     "scripts",
+    "skills",
     "requirements.txt",
     "!build/__tests__",
     "!scripts/release.js"
   ],
   "bin": {
     "mycelium-mind": "build/cli.js",
-    "mm": "build/cli.js"
+    "mm": "build/cli.js",
+    "mm-wiki": "build/wiki-cli/bin.js"
   },
   "scripts": {
     "cli": "tsx src/cli.ts",
@@ -35,6 +37,7 @@
     "consola": "^3.4.2",
     "gray-matter": "^4.0.3",
     "openai": "^6.44.0",
+    "openapi-cli-kit": "^0.4.0",
     "sirv": "^3.0.2",
     "yaml": "^2.9.0"
   },

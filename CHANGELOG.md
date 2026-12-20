@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ingestion.max_entity_words`: an optional word target for large entity cards. Cards near the target are condensed by topic instead of growing with every source. Off by default.
 - `resync` logs the progress of entity cards, not only of summaries.
+- `mm-wiki`, a second command that searches and reads the compiled wiki straight from its Markdown files: `search`, `get`, `list`, `categories`, `similar`, `links` and `stats`. A light alternative to `mm rag` that needs no server, Python, index or model. It matches words, not meaning. Built with [openapi-cli-kit](https://github.com/pkcpkc/openapi-cli-kit).
+- `mm skill [wiki-path]` installs the `mm-wiki` agent skill into a vault (`.agents/skills`, or `--dir .claude/skills`).
 
 ### Changed
 - Log lines have a standard format with local date and time, level and area: `2026-12-18 14:20:29 INFO  [sync] ...`. Warnings and errors go to stderr. Uses `consola`.
