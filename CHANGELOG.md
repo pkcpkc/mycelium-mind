@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-20
+
 ### Added
 - `ingestion.max_entity_words`: an optional word target for large entity cards. Cards near the target are condensed by topic instead of growing with every source. Off by default.
 - `resync` logs the progress of entity cards, not only of summaries.
