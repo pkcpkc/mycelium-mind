@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { logger } from './utils/logger.js';
+import { logger, setVerbosity } from './utils/logger.js';
 import { RunStoppedError } from './utils/run-stop.js';
 import { Command } from 'commander';
 import { createRequire } from 'module';
@@ -19,12 +19,20 @@ const { version } = require('../package.json');
 
 const program = new Command();
 
+const VERBOSE = [
+  '-v, --verbose',
+  'show each model request, its duration and tokens (-vv: also the full prompts)',
+  (_: string, level: number) => level + 1,
+  0,
+] as const;
+
 program
   .name('mm')
   .description('Mycelium Mind — offline, schema-driven wiki compiler powered by local LLMs')
   .version(version)
   .option('--no-hooks', 'do not deliver events to configured hooks')
-  .hook('preAction', () => {
+  .hook('preAction', (_, command) => {
+    setVerbosity(command.opts().verbose ?? 0);
     if (program.opts().hooks === false) process.env.MM_HOOKS = 'off';
   })
   // Deliver queued hook events before the process exits
@@ -71,8 +79,8 @@ program
   .description('Process inbox files into the wiki')
   .argument('[wiki-path]', 'target wiki directory', '.')
   .option('--no-pr', 'do not create a branch, commit, push, or open a pull request')
-  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
-  .action(async (wikiPath: string, opts: { pr: boolean; verbose?: boolean }) => {
+  .option(...VERBOSE)
+  .action(async (wikiPath: string, opts: { pr: boolean; verbose: number }) => {
     await syncWiki(wikiPath, { pr: opts.pr, verbose: !!opts.verbose });
   });
 
@@ -102,9 +110,9 @@ program
   .description('Rebuild summaries & collections from archived assets')
   .argument('[wiki-path]', 'target wiki directory', '.')
   .option('--no-pr', 'do not create a branch, commit, push, or open a pull request')
-  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
+  .option(...VERBOSE)
   .option('--collection <name>', 'target a specific collection to rebuild')
-  .action(async (wikiPath: string, opts: { pr: boolean; verbose?: boolean; collection?: string }) => {
+  .action(async (wikiPath: string, opts: { pr: boolean; verbose: number; collection?: string }) => {
     await resyncWiki(wikiPath, { pr: opts.pr, verbose: !!opts.verbose, collection: opts.collection });
   });
 
@@ -114,8 +122,8 @@ program
   .description('Save manual edits to overrides and recreate documents')
   .argument('[wiki-path]', 'target wiki directory', '.')
   .option('--no-pr', 'do not create a branch, commit, push, or open a pull request')
-  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
-  .action(async (wikiPath: string, opts: { pr: boolean; verbose?: boolean }) => {
+  .option(...VERBOSE)
+  .action(async (wikiPath: string, opts: { pr: boolean; verbose: number }) => {
     await overridesWiki(wikiPath, { pr: opts.pr, verbose: !!opts.verbose });
   });
 
@@ -130,7 +138,7 @@ program
   .option('--notebook-id <id>', 'target Open Notebook by ID')
   .option('--notebook-url <url>', 'Open Notebook API base URL')
   .option('--api-key <key>', 'optional API key for Open Notebook authentication')
-  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
+  .option(...VERBOSE)
   .action(async (wikiPath: string, opts: any) => {
     const { watchWiki } = await import('./commands/watch.js');
     await watchWiki(wikiPath, opts);
@@ -150,10 +158,10 @@ program
   .command('lint')
   .description('Find broken, incomplete or missing pages (no LLM needed), and fix them with --fix')
   .argument('[wiki-path]', 'target wiki directory', '.')
-  .option('--fix [targets...]', 'fix problems: all (default), categories (yaml, metadata, checks, cutoff, queued, unsummarized) or page paths')
+  .option('--fix [targets...]', 'fix problems: all (default), categories (yaml, metadata, sources, links, checks, cutoff, queued, unsummarized) or page paths')
   .option('--no-pr', 'with --fix: do not create a branch, commit, push, or open a pull request')
-  .option('-v, --verbose', 'show assembled final LLM prompts in the console')
-  .action(async (wikiPath: string, opts: { fix?: true | string[]; pr: boolean; verbose?: boolean }) => {
+  .option(...VERBOSE)
+  .action(async (wikiPath: string, opts: { fix?: true | string[]; pr: boolean; verbose: number }) => {
     const { lintWiki } = await import('./commands/lint.js');
     const fix = opts.fix === true ? ['all'] : opts.fix;
     const errors = await lintWiki(wikiPath, { fix, pr: opts.pr, verbose: !!opts.verbose });

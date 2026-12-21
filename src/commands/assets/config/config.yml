@@ -14,8 +14,9 @@ models:
 ingestion:
   concurrency: 4                 # Concurrency limit for LLM calls (4-6 recommended for continuous batching)
   inbox_chunk_size: 10           # Process inbox in macro-batches of 10 documents
-  max_summaries_per_entity: 5    # Max summaries merged into a single entity update prompt
-  # max_entity_words: 2500       # Optional: word target for large entity cards; condenses them as sources are added (default: no target)
+  max_summaries_per_entity: 5    # Max summaries per request for an entity card; cards with more new ones are extended in several requests
+  # max_entity_words: 2500       # Optional: word target for large entity cards; longer cards are condensed (default: no target)
+  # min_condensed_share: 0.6     # Share of the requested words a condensed piece needs; shorter answers are asked for again (0 to 1, higher: stricter)
 
 # Settings for generating wiki overviews and charts
 overviews:
@@ -23,7 +24,7 @@ overviews:
 
 # Page checks in plugins/checks/<collection>.ts
 checks:
-  max_redos: 1                   # How often the model may correct a page that fails its check; 0 only reports it
+  max_redos: 1                   # How often the model may correct a new page that fails its check; 0 only reports it. `mm lint --fix` tries at least 3 times
 
 # local RAG MCP server settings (knowledge-rag)
 rag:

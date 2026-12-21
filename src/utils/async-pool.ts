@@ -36,3 +36,19 @@ export async function asyncPool<T, R>(
 
   return results;
 }
+
+/** Creates a function that runs tasks as soon as fewer than `limit` of them are running, across all callers. */
+export function createLimiter(): <T>(limit: number, task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (limit, task) => {
+    while (active >= Math.max(1, limit)) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      return await task();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}

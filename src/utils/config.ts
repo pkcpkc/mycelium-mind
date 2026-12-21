@@ -121,12 +121,16 @@ export const config = {
   modelRequestTimeoutMs: envInt('MODEL_REQUEST_TIMEOUT_MS', 300_000) || 300_000,
 };
 
+export const DEFAULT_MIN_CONDENSED_SHARE = 0.6;
+
 export interface IngestionSettings {
   concurrency: number;
   inboxChunkSize: number;
   maxSummariesPerEntity: number;
   /** Word target for large entity cards; 0 means no target. */
   maxEntityWords: number;
+  /** Share of the requested words (0 to 1) a condensed piece of a card needs at least. */
+  minCondensedShare: number;
 }
 
 /**
@@ -137,6 +141,7 @@ export function loadIngestionSettings(absoluteWikiRoot: string): IngestionSettin
   let inboxChunkSize = 10;
   let maxSummariesPerEntity = 5;
   let maxEntityWords = 0;
+  let minCondensedShare = DEFAULT_MIN_CONDENSED_SHARE;
 
   const configPath = path.join(absoluteWikiRoot, 'config', 'config.yml');
   if (fs.existsSync(configPath)) {
@@ -162,6 +167,9 @@ export function loadIngestionSettings(absoluteWikiRoot: string): IngestionSettin
           }
           const words = parsed.ingestion.max_entity_words ?? parsed.ingestion.maxEntityWords;
           if (typeof words === 'number' && words > 0) maxEntityWords = words;
+          const share = parsed.ingestion.min_condensed_share ?? parsed.ingestion.minCondensedShare;
+          if (typeof share === 'number' && share >= 0 && share <= 1) minCondensedShare = share;
+          else if (share != null) log.warn(`ingestion.min_condensed_share must be a number from 0 to 1. Using ${minCondensedShare}.`);
         }
       }
     } catch (e: any) {
@@ -169,6 +177,6 @@ export function loadIngestionSettings(absoluteWikiRoot: string): IngestionSettin
     }
   }
 
-  return { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords };
+  return { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords, minCondensedShare };
 }
 

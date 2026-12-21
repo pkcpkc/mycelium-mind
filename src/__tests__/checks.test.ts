@@ -122,6 +122,7 @@ describe('page checks', () => {
       expect(await result(() => { throw new Error('boom'); })).toEqual(['warn The check crashed: boom']);
       expect(await result(() => [{ level: 'error', message: 'x' }])).toEqual([expect.stringContaining('warn The check crashed: It must return false or findings')]);
       expect(await result(() => undefined)).toEqual([expect.stringContaining('warn The check crashed: It must return false or findings')]);
+      expect(await result(() => ({ level: Level.Redo, message: 'x', texts: 'y' }))).toEqual([expect.stringContaining('must be a list of strings')]);
       expect(await result(async () => false)).toEqual([]);
       expect(await result(() => ({ level: Level.Warn, message: 'x' }))).toEqual(['warn x']);
       vi.useFakeTimers();
@@ -205,6 +206,40 @@ describe('page checks', () => {
       expect(loadPendingEntities(vault)).toEqual([]);
     });
 
+    it('corrects only the lines with named texts in new summaries and cards', async () => {
+      const check = `import { Level } from './types.js';
+export default ({ frontmatter, body }) => {
+  const texts = (JSON.stringify(frontmatter) + body).match(/X[A-Z]+/g) ?? [];
+  return texts.length > 0 && { level: Level.Redo, message: 'Wrong', texts };
+};`;
+      put('plugins/checks/concepts.ts', check);
+      put('plugins/checks/summaries.ts', check);
+      const answers = [
+        '---\ntitle: Doc\ntags: [a]\nconcepts:\n  - Deep XAA\ntimes: []\n---\n# Doc\nThe XBB of law.',
+        '- Deep Learning', 'The rule of law.',
+        card('Text stays.\n\nThe XCC of cards.'), 'The end of cards.',
+      ];
+      vi.mocked(callAgenticModel).mockImplementation(async () => answers.shift()!);
+      const events: HookEvent[] = [];
+      setHookSink((e) => events.push(e));
+      await syncWiki(vault, { pr: false });
+      expect(answers).toEqual([]);
+      expect(read(SUMMARY)).toContain('- Deep Learning');
+      expect(read(SUMMARY)).toContain('The rule of law.');
+      // The card is compiled under the corrected name
+      expect(read(CARD)).toContain('Text stays.\n\nThe end of cards.');
+      expect(events.find((e) => e.type === 'summary.created')!.data.checks).toEqual({ findings: [], redos: 2 });
+    });
+
+    it('does not correct lines with max_redos 0', async () => {
+      put('config/config.yml', 'checks:\n  max_redos: 0\n');
+      put('plugins/checks/concepts.ts', "export default ({ body }) => body.includes('BAD') && { level: 'redo', message: 'x', texts: ['BAD'] };");
+      cards = ['BAD.'];
+      await syncWiki(vault, { pr: false });
+      expect(calls()).toHaveLength(2);
+      expect(read(CARD)).toContain('BAD.');
+    });
+
     it('checks summaries before their cards are compiled, also in resync', async () => {
       put('plugins/checks/summaries.ts', CHECK);
       summaries = ['BAD.', 'Better.'];
@@ -234,7 +269,7 @@ describe('page checks', () => {
   describe('manual edits', () => {
     it('only warns', async () => {
       put('plugins/checks/concepts.ts', CHECK);
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
       vi.mocked(callAgenticModel).mockResolvedValue(card('BAD edit.'));
       const text = await applyDiffWithLLM(card('x'), 'diff', CARD);
       await checkAndWarn(vault, CARD, text);
@@ -246,6 +281,12 @@ describe('page checks', () => {
   describe('lint --fix', () => {
     const saved = (text: string) => card(text).replace('concepts: []', 'concepts: []\nsources:\n  - resource: /summaries/Doc.md\n    title: Doc');
     const fix = (...targets: string[]) => lintWiki(vault, { fix: targets, pr: false });
+    /** Adds the summary the card was made from, so that only the check fails. */
+    const putSource = () => {
+      const file = 'assets/20260101-000000/processed/source.md';
+      put(`wiki/${file}`, 'raw');
+      put(SUMMARY, `---\ntype: Summary\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\nsources:\n  - resource: /${file}\nassets:\n  - wiki/${file}\n---\n# Doc\nText.`);
+    };
     beforeEach(() => {
       fs.rmSync(path.join(vault, 'inbox/doc.md'));
       put('plugins/checks/concepts.ts', CHECK);
@@ -253,6 +294,7 @@ describe('page checks', () => {
     });
 
     it.each(['checks', 'all', CARD])('corrects a failing page in one call with target %s', async (target) => {
+      putSource();
       cards = ['Corrected text.'];
       expect(await fix(target)).toBe(0);
       expect(calls()).toHaveLength(1);
@@ -281,9 +323,91 @@ describe('page checks', () => {
       put(CARD, before);
       cards = [`BAD. ${'other '.repeat(50)}`, 'Short.'];
       expect(await fix('checks')).toBe(1);
-      expect(await fix('checks')).toBe(1);
-      expect(calls()).toHaveLength(2);
+      expect(calls()).toHaveLength(3);
+      expect(calls()[2][1].content).toContain('previous answer was rejected: The model returned a much shorter page');
       expect(read(CARD)).toBe(before);
+    });
+
+    it('asks again after a rejected answer', async () => {
+      put(CARD, saved(`BAD. ${'word '.repeat(50)}`));
+      cards = ['Short.', `Fixed. ${'word '.repeat(50)}`];
+      expect(await fix('checks')).toBe(0);
+      expect(calls()).toHaveLength(2);
+      expect(read(CARD)).toContain('Fixed.');
+    });
+
+    it('checks cards again after they were compiled, also if the target names only their summary', async () => {
+      put(CARD, saved('Good.').replace('/summaries/Doc.md', '/summaries/Other.md'));
+      put('plugins/checks/summaries.ts', CHECK);
+      put(SUMMARY, '---\ntype: Summary\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\n---\n# Doc\nBAD.');
+      const answers = [
+        '---\ntitle: Doc\ntags: [a]\nconcepts: [Deep Learning]\ntimes: []\n---\n# Doc\nFixed.',
+        card('BAD compiled.'), card('BAD again.'), card('Repaired card.'),
+      ];
+      vi.mocked(callAgenticModel).mockImplementation(async () => answers.shift()!);
+      expect(await fix(SUMMARY)).toBe(0);
+      expect(answers).toEqual([]);
+      expect(read(CARD)).toContain('Repaired card.');
+    });
+
+    describe('with texts', () => {
+      /** Names every word in capitals that starts with X. */
+      const TEXTS_CHECK = `import { Level } from './types.js';
+export default ({ frontmatter, body }) => {
+  const texts = [...new Set((JSON.stringify(frontmatter) + body).match(/X[A-Z]+/g) ?? [])];
+  const findings = texts.length > 0 ? [{ level: Level.Redo, message: 'Wrong: ' + texts.join(', '), texts }] : [];
+  if (body.includes('NOPART')) findings.push({ level: Level.Redo, message: 'Part missing' });
+  return findings.length > 0 && findings;
+};`;
+      const answer = (...answers: string[]) =>
+        vi.mocked(callAgenticModel).mockImplementation(async () => (answers.length > 1 ? answers.shift()! : answers[0]));
+      beforeEach(() => put('plugins/checks/concepts.ts', TEXTS_CHECK));
+
+      it('sends and changes only the affected lines', async () => {
+        const before = saved('First line stays.\n  - The XAA of law.\nLast line.').replace('tags: [a]', 'tags:\n  - XBB law');
+        put(CARD, before);
+        put(SUMMARY, '---\ntitle: Doc\n---\nUnrelated paragraph.\n\nThe first principle of stays.');
+        answer('- basic law', '- The rule of law.');
+        expect(await fix('checks')).toBe(0);
+        expect(calls()).toHaveLength(2);
+        expect(calls()[1][1].content).toContain('Line to correct:\n  - The XAA of law.');
+        expect(read(CARD)).toBe(before.replace('XBB law', 'basic law').replace('The XAA of', 'The rule of'));
+      });
+
+      it('rejects answers that change something else, says why, and gives up after 3', async () => {
+        put(CARD, saved('A long sentence about the XAA of some law from 1990.'));
+        const before = read(CARD);
+        answer('Another long sentence about the rule of some law from 1990.', 'A long sentence about the rule of some law from 1991.', 'A long sentence about the XCC of some law from 1990.');
+        expect(await fix('checks')).toBe(1);
+        expect(calls()).toHaveLength(3);
+        expect(calls()[1][1].content).toContain('rejected: other words of the line were changed');
+        expect(calls()[2][1].content).toContain('rejected: numbers were changed');
+        expect(read(CARD)).toBe(before);
+      });
+
+      it('keeps the lines and words that were corrected', async () => {
+        put(CARD, saved('One XAA here and then one XBB there.\n\nOther XCC line.'));
+        answer('One rule here and then one XBB there.', 'One rule here and then one XBB there.', 'One rule here and then one XBB there.', 'Other good line.');
+        expect(await fix('checks')).toBe(1);
+        expect(calls()).toHaveLength(4);
+        expect(read(CARD)).toContain('One rule here and then one XBB there.\n\nOther good line.');
+      });
+
+      it('writes the whole page again only for other findings, then corrects its lines', async () => {
+        put(CARD, saved('NOPART XAA end.'));
+        answer(card('With part XAA end.'), 'With part rule end.');
+        expect(await fix('checks')).toBe(0);
+        expect(calls().map((m) => m[0].content.includes('single lines'))).toEqual([false, true]);
+        expect(read(CARD)).toContain('With part rule end.');
+      });
+
+      it('does not ask the model about fields written by mm', async () => {
+        put(CARD, saved('Good.').replace('title: Doc', 'title: XAA'));
+        const before = read(CARD);
+        expect(await fix('checks')).toBe(1);
+        expect(callAgenticModel).not.toHaveBeenCalled();
+        expect(read(CARD)).toBe(before);
+      });
     });
 
     it('does not touch warnings, other categories or pages with saved manual edits', async () => {
@@ -311,6 +435,7 @@ describe('page checks', () => {
     });
 
     it('reports a broken check file as an error that --fix cannot repair', async () => {
+      putSource();
       put('plugins/checks/concepts.ts', 'export default 1;');
       expect(await checkIssues()).toEqual([expect.stringMatching(/^error plugins\/checks\/concepts\.ts: The check cannot be loaded/)]);
       vi.mocked(console.log).mockClear();

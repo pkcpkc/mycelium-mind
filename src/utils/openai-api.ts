@@ -4,7 +4,7 @@ import OpenAI, { APIConnectionTimeoutError, toFile } from 'openai';
 import { config } from './config.js';
 import { createFetchAgent } from './http-agent.js';
 import { orStopped, RunStoppedError, throwIfStopped } from './run-stop.js';
-import { logger } from './logger.js';
+import { elapsed, logger } from './logger.js';
 
 const log = logger.withTag('model');
 
@@ -12,6 +12,9 @@ export interface Message {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
+
+/** Model calls that take longer than this are logged as a warning. */
+const SLOW_CALL_MS = 120_000;
 
 const _clients = new Map<string, OpenAI>();
 
@@ -127,6 +130,7 @@ async function withModelRetries<T>(label: string, call: () => Promise<T>, retryT
   for (let retry = 0; ; retry++) {
     try {
       throwIfStopped();
+      log.debug(`${label} request sent${retry > 0 ? ` (retry ${retry})` : ''}`);
       return await orStopped(call());
     } catch (e: any) {
       if (e instanceof RunStoppedError) throw e;
@@ -172,16 +176,32 @@ export async function preflightModelCheck(): Promise<void> {
 }
 
 /**
+ * Logs how long a model call took. Behind a LiteLLM proxy, a header names the server that answered.
+ */
+function logAnswer(startMs: number, completion: OpenAI.ChatCompletion, headers?: Headers): void {
+  const server = headers?.get('x-litellm-model-api-base');
+  const tokens = completion.usage?.completion_tokens;
+  const slow = Date.now() - startMs >= SLOW_CALL_MS;
+  log[slow ? 'warn' : 'debug'](
+    `${slow ? 'Slow answer' : 'Answer'}: ${elapsed(startMs)} from ${completion.model}${server ? ` at ${server}` : ''}` +
+      `${tokens !== undefined ? ` (${tokens} tokens)` : ''}`
+  );
+}
+
+/**
  * Calls the OpenAI-compatible agentic model with messages. An answer cut off at the output limit is
  * rejected with `truncated: true` and `words`, the length it reached.
  */
 export async function callAgenticModel(messages: Message[], options?: { retryTruncated?: boolean }): Promise<string> {
+  log.trace(`Prompt:\n${messages.map((m) => `--- ${m.role} ---\n${m.content}`).join('\n')}\n${'='.repeat(50)}`);
   return withModelRetries('LLM', async () => {
     const openai = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
-    const response = await openai.chat.completions.create({
+    const startMs = Date.now();
+    const { data: response, response: http } = await openai.chat.completions.create({
       model: config.baseModelName,
       messages: messages as any[],
-    });
+    }).withResponse();
+    logAnswer(startMs, response, http.headers);
 
     const choice = response.choices[0];
     // Saving a cut-off answer would replace a complete page with a partial one

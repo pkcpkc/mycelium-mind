@@ -20,6 +20,9 @@ export const OKF_STATUSES = ['draft', 'stable', 'deprecated'] as const;
 /** Producer name used in `generated.by` actor identifiers. */
 export const PRODUCER = 'mycelium-mind';
 
+/** Fields written by the engine, so they say nothing about the metadata from the model. */
+export const ENGINE_FIELDS = ['type', 'title', 'generated', 'status', 'sources', 'assets', 'superseded_by'];
+
 /** RFC 3339 date-time in UTC without milliseconds, e.g. 2026-12-04T10:00:00Z. */
 export function okfTimestamp(date: Date = new Date()): string {
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -43,12 +46,15 @@ export function toBundlePath(p: string): string {
   return clean.startsWith('/') ? clean : `/${clean}`;
 }
 
-/** Percent-encodes each segment of a relative path so it is a valid RFC 3986 URI reference. */
+/**
+ * Percent-encodes each segment of a relative path so it is a valid RFC 3986 URI reference. Parentheses are
+ * encoded too, because they would end a Markdown link early.
+ */
 export function encodeLinkPath(relPath: string): string {
   return relPath
     .replace(/\\/g, '/')
     .split('/')
-    .map(seg => (seg === '.' || seg === '..' ? seg : encodeURIComponent(seg)))
+    .map(seg => (seg === '.' || seg === '..' ? seg : encodeURIComponent(seg).replace(/\(/g, '%28').replace(/\)/g, '%29')))
     .join('/');
 }
 
@@ -60,6 +66,8 @@ export function splitFrontmatter(content: string): { frontmatterBlock: string; y
   if (!match) return { frontmatterBlock: '', yaml: null, body: content };
   return { frontmatterBlock: match[0], yaml: match[1], body: content.slice(match[0].length) };
 }
+
+export const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 /**
  * Returns the document without the given frontmatter fields. Used for prompts, so the model does not
@@ -94,18 +102,8 @@ export function readSources(content: string): SourceReference[] {
   }
 }
 
-function mergeSources(existing: unknown, added: SourceReference[]): any[] {
-  const result: any[] = [];
-  const seen = new Set<string>();
-  const list = Array.isArray(existing) ? existing : [];
-  for (const entry of [...list, ...added]) {
-    if (!entry || typeof entry !== 'object' || typeof (entry as any).resource !== 'string') continue;
-    const key = (entry as any).resource;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(entry);
-  }
-  return result;
+function uniqueSources(sources: SourceReference[]): SourceReference[] {
+  return sources.filter((s, i) => sources.findIndex((other) => other.resource === s.resource) === i);
 }
 
 /**
@@ -114,7 +112,7 @@ function mergeSources(existing: unknown, added: SourceReference[]): any[] {
  * - `title` defaults to the entity name,
  * - `generated` is stamped by the engine with a proper actor and timestamp,
  * - `status` is one of draft | stable | deprecated (anything else is dropped, meaning stable),
- * - `sources` lists the summaries the card was compiled from, merged with prior sources.
+ * - `sources` are the given ones. Entries from the model are dropped, because it may make them up.
  * Unknown keys are preserved. If the frontmatter cannot be parsed, the text is returned unchanged.
  */
 export function finalizeEntityCard(
@@ -143,7 +141,7 @@ export function finalizeEntityCard(
     delete fm.status;
   }
   if (fm.status !== 'deprecated') delete fm.superseded_by;
-  fm.sources = mergeSources(fm.sources, options.sources);
+  fm.sources = uniqueSources(options.sources);
   if (fm.sources.length === 0) delete fm.sources;
 
   const bodyText = yaml === null ? text : body;
@@ -191,6 +189,11 @@ export function buildBundleLinkIndex(wikiDir: string): Map<string, string[]> {
 export function resolveWikilinkTarget(target: string, fileRel: string, index: Map<string, string[]>): string | null {
   const all = index.get(target.trim().toLowerCase().replace(/\.md$/, ''));
   if (!all || all.length === 0) return null;
+  return pickLinkTarget(all, fileRel);
+}
+
+/** Chooses the page a name means if several pages have it, or null if that is not clear. */
+export function pickLinkTarget(all: string[], fileRel: string): string | null {
   // A page mentioning its own name (a summary about a person) means the other page, not itself
   const candidates = all.length > 1 ? all.filter(c => c !== fileRel) : all;
   if (candidates.length === 1) return candidates[0];
@@ -206,6 +209,23 @@ export function resolveWikilinkTarget(target: string, fileRel: string, index: Ma
 
 const WIKILINK_RE = /(!?)\[\[([^\]\n]+?)\]\]/g;
 
+/** Applies a function to the text of a markdown body, line by line and without code. */
+export function mapProse(body: string, fn: (prose: string, line: string) => string): string {
+  let inFence = false;
+  return body
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence || !line.includes('[')) return line;
+      // Leave inline code spans untouched
+      return line.split(/(`[^`]*`)/).map((part) => (part.startsWith('`') ? part : fn(part, line))).join('');
+    })
+    .join('\n');
+}
+
 /**
  * Converts resolvable `[[Target]]`, `[[Target|Label]]` and `[[Target#Heading]]` wikilinks in a
  * markdown body into OKF Markdown links relative to the containing file. Wikilinks whose target
@@ -214,44 +234,25 @@ const WIKILINK_RE = /(!?)\[\[([^\]\n]+?)\]\]/g;
  */
 export function convertWikilinks(body: string, fileRel: string, index: Map<string, string[]>): string {
   const fromDir = path.posix.dirname(fileRel);
-  const lines = body.split('\n');
-  let inFence = false;
+  return mapProse(body, (prose) =>
+    prose.replace(WIKILINK_RE, (match, bang, inner) => {
+      if (bang) return match;
+      const [targetPart, ...labelParts] = inner.split(/\\?\|/);
+      const label = labelParts.join('|').trim();
+      const hashIdx = targetPart.indexOf('#');
+      const target = hashIdx === -1 ? targetPart : targetPart.slice(0, hashIdx);
+      const anchor = hashIdx === -1 ? '' : targetPart.slice(hashIdx + 1).trim();
+      if (!target.trim()) return match;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || !line.includes('[[')) continue;
+      const resolved = resolveWikilinkTarget(target, fileRel, index);
+      if (!resolved) return match;
 
-    // Leave inline code spans untouched
-    const parts = line.split(/(`[^`]*`)/);
-    lines[i] = parts
-      .map(part => {
-        if (part.startsWith('`')) return part;
-        return part.replace(WIKILINK_RE, (match, bang, inner) => {
-          if (bang) return match;
-          const [targetPart, ...labelParts] = inner.split(/\\?\|/);
-          const label = labelParts.join('|').trim();
-          const hashIdx = targetPart.indexOf('#');
-          const target = hashIdx === -1 ? targetPart : targetPart.slice(0, hashIdx);
-          const anchor = hashIdx === -1 ? '' : targetPart.slice(hashIdx + 1).trim();
-          if (!target.trim()) return match;
-
-          const resolved = resolveWikilinkTarget(target, fileRel, index);
-          if (!resolved) return match;
-
-          const rel = path.posix.relative(fromDir === '.' ? '' : fromDir, resolved) || path.posix.basename(resolved);
-          const href = encodeLinkPath(rel) + (anchor ? `#${encodeURIComponent(anchor)}` : '');
-          const text = label || (anchor ? `${target.trim()} > ${anchor}` : target.trim());
-          return `[${text}](${href})`;
-        });
-      })
-      .join('');
-  }
-
-  return lines.join('\n');
+      const rel = path.posix.relative(fromDir === '.' ? '' : fromDir, resolved) || path.posix.basename(resolved);
+      const href = encodeLinkPath(rel) + (anchor ? `#${encodeURIComponent(anchor)}` : '');
+      const text = label || (anchor ? `${target.trim()} > ${anchor}` : target.trim());
+      return `[${text}](${href})`;
+    })
+  );
 }
 
 /**

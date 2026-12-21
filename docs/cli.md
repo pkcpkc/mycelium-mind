@@ -38,22 +38,34 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 1. **Asset Extraction (Pre-Step)**: Binary and media assets are automatically processed into text before summarization:
    - **Audio files** (`.mp3`, `.wav`, `.m4a`, `.ogg`, `.flac`, `.aac`): Transcribed to markdown/text using the configured `stt` model.
    - **Images & PDFs** (`.png`, `.jpg`, `.jpeg`, `.pdf`): Scanned and transcribed using the configured `ocr` model.
-2. **Summarization**: Summarizes each document or transcribed text into `wiki/summaries/`.
+2. **Summarization**: Summarizes each document or transcribed text into `wiki/summaries/`. If another file already has a summary with the same title, the new one gets a number, such as `Report (2).md`. A file with the same name as before replaces its summary.
 3. **Asset Archiving**: Archives raw source files and companion notes into dated folders inside `wiki/assets/YYYY-MM-DD/`.
-4. **Entity Compilation**: Batches and updates cards under `wiki/collections/` (`concepts`, `persons`, `times`, etc.) by merging new details into existing profiles.
+4. **Entity Compilation**: Batches and updates cards under `wiki/collections/` (`concepts`, `persons`, `times`, etc.) by merging new details into existing profiles. Cards with many new sources are extended instead of written again, see below.
 5. **Overviews**: Re-runs overview scripts inside a VM sandbox to regenerate registry and graph pages.
 6. **MOC Rebuilding**: Rebuilds tag index pages and relationship clouds.
 7. **Git Isolation**: Commits all compiled outputs local to the vault's git repository.
 
-**Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on following `sync` runs, even when the inbox is empty. After 3 runs a card is no longer retried automatically; [`mm lint --fix queued`](#lint-wiki-path-options) tries it again.
+**Failed model calls**: Timeouts, connection errors, rate limits, server errors and empty responses are retried with increasing delays (`models.max_retries`). If an entity card still fails, it is queued with its source summaries in `wiki/assets/.pending-entities.json`. Queued cards are retried at the end of the run and on following `sync` runs, even when the inbox is empty. After 3 runs in a row that merged none of its summaries, a card is no longer retried automatically; [`mm lint --fix queued`](#lint-wiki-path-options) tries it again.
 
 **Invalid frontmatter**: Common mistakes such as unescaped quotes are fixed without a model call. Otherwise the model repairs the YAML (2 attempts), then writes the frontmatter again from the finished text (1 attempt). If that fails too, nothing is saved: a card is queued and its old version stays, and the file of a summary stays in `inbox/`.
 
-**Page checks**: If the vault has [checks](plugins.md#-page-checks-pluginschecks) in `plugins/checks/`, every new page is checked before it is saved. The model corrects a page with `Level.Redo` findings once (`checks.max_redos`), using the messages and the original sources. A page that still fails is saved and reported by `mm lint`.
+**Cards that lose content**: Models tend to drop a little of a card each time they write it again. If a card gets more than 10% shorter than before, that answer is discarded and the existing page is extended instead, as described next. Cards below 200 words are not compared, and cards above 70% of `max_entity_words` may be condensed to that size.
+
+**Cards with many sources**: If a card has more than `max_summaries_per_entity` new sources, or is longer than `max_entity_words` (4000 without a target), it is extended instead of written again. New cards are written first and extended from 200 words on:
+
+1. The model extracts one to three statements per source, in up to `concurrency` parallel requests. Sources without a statement are asked for again, up to 3 tries. After that only they stay queued.
+2. `mm` adds the statements to the matching sections. The rest of the page stays as it is.
+3. If the page is above `max_entity_words` afterwards, its long sections are condensed in pieces to about 85% of the target. The points of a section with several pieces are first sorted by topic, so that similar points can be merged. A piece is asked for again, up to 3 tries, or stays as it is, if it comes back with less than 60% of the requested words (`ingestion.min_condensed_share`) or with a year, case number or other long number that was not in it before.
+
+A condensed text cites only the most important sources, but the `sources` of the card always list all of them.
+
+**Page checks**: If the vault has [checks](plugins.md#-page-checks-pluginschecks) in `plugins/checks/`, every new page is checked before it is saved. The model corrects a page with `Level.Redo` findings once (`checks.max_redos`), using the messages and the original sources. If a check [names the wrong texts](plugins.md#naming-the-wrong-texts), only their lines are corrected. A page that still fails is saved and reported by `mm lint`.
 
 **Cards that get too long**: If the answer for a card is cut off at the model's output limit, it is requested again with a word limit. Set `ingestion.max_entity_words` to keep cards short from the start.
 
-**Slow models**: If nothing is logged for 30 seconds, a `Still working on ...` line lists the files and cards in progress and how long they have been running.
+**Log output**: Log lines go to stderr and results, such as the problems listed by `mm lint`, to stdout. `-v` adds a line for each model request and answer, `-vv` also the full prompts. To keep the log of a long run, use `mm sync -v 2>&1 | tee run.log`.
+
+**Slow models**: Answers that take longer than 2 minutes are printed with the model, the server that answered (behind a LiteLLM proxy) and the number of tokens. Cards with many sources are compiled in several parts: each finished part is logged with the number of sources added and the length of the page, and so is each piece that is condensed.
 
 **Unreadable files**: If OCR, transcription or summarizing fails, the file stays in `inbox/` and is tried again on the next `sync`. Reading PDFs requires `pdftoppm` (poppler).
 
@@ -62,7 +74,7 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 **Options**:
 | Flag | Description |
 | :--- | :--- |
-| `-v, --verbose` | Print assembled LLM prompts (summaries and entity card merges) to standard output before calling the model API. |
+| `-v, --verbose` | Show each model request with its duration and tokens. `-vv` also prints the full prompts. |
 | `--no-pr` | Disable pushing the sync branch to origin and opening a pull request (PR creation is enabled by default, requiring the GitHub CLI). |
 
 ```bash
@@ -85,7 +97,7 @@ If a resync fails or you stop it with Ctrl+C, the summaries, cards and overviews
 | Flag | Description |
 | :--- | :--- |
 | `--collection <name>` | Target a specific collection to rebuild (e.g. `persons`). Keeps existing summaries intact, cleans only the targeted collection's folder, compiles cards for this collection, and applies corresponding overrides. |
-| `-v, --verbose` | Print assembled LLM prompts to standard output. |
+| `-v, --verbose` | Show each model request with its duration and tokens. `-vv` also prints the full prompts. |
 | `--no-pr` | Disable branch/PR creation. |
 
 ```bash
@@ -106,23 +118,27 @@ Finds broken, incomplete and missing pages. It only reads files and needs no mod
 | :--- | :--- | :--- | :--- |
 | `yaml` | Frontmatter that is missing or not valid YAML | error | In code if possible, otherwise with the model. The text stays as it is. |
 | `metadata` | Pages without any field from the model (error), or without some required fields of the schema (warning) | error / warning | The model writes the frontmatter again from the text. The text stays as it is. |
-| `checks` | Pages that fail a [page check](plugins.md#-page-checks-pluginschecks) of the vault (`Level.Redo`: error, `Level.Warn`: warning), and check files that cannot be used | error / warning | The model corrects pages with `Level.Redo` findings, using the messages and the sources of the page. The page is only replaced if fewer of them are left. |
+| `sources` | `sources` (for summaries also `assets`) that do not exist (error), or pages without sources (warning) | error / warning | In code: corrects paths if exactly one file matches, and restores the sources of a summary from its `assets`. Other dead sources are kept and reported. |
+| `links` | Links in the text to files that do not exist (error), and `[[wikilinks]]` without a page (warning) | error / warning | In code, see below. |
+| `checks` | Pages that fail a [page check](plugins.md#-page-checks-pluginschecks) of the vault (`Level.Redo`: error, `Level.Warn`: warning), and check files that cannot be used | error / warning | The model corrects pages with `Level.Redo` findings in up to 3 attempts, using the messages and the sources of the page. If a check [names the wrong texts](plugins.md#naming-the-wrong-texts), only their lines are corrected. The page is only replaced if it has fewer problems than before. |
 | `cutoff` | Text that looks cut off. This is a guess. | warning | Summaries are written again from the archived file, cards are compiled again from their summaries. |
-| `queued` | Entity cards that are waiting to be compiled (hint), or failed in 3 runs (error) | hint / error | Compiles them. `--fix all` only takes the ones that failed in 3 runs, because the next `sync` compiles the others, also with an empty inbox. |
+| `queued` | Entity cards that are waiting to be compiled (hint), or failed in 3 runs in a row (error) | hint / error | Compiles them. `--fix all` only takes the ones that failed in 3 runs in a row, because the next `sync` compiles the others, also with an empty inbox. |
 | `unsummarized` | Archived files without a summary | error | Writes the summary and compiles its cards. |
 
-When a summary is fixed, entity cards that were never compiled from it are compiled too.
+**Links**: `--fix links` needs no model. It corrects a link if exactly one page matches when case, `-`, `_`, punctuation and a plural "s" are ignored, or if the page is in another collection. A link to a summary is never changed to a card. Other dead links to pages become wikilinks such as `[[Topic|label]]`, which turn into links again when the page exists. Wikilinks without a page are normal for topics that have no card yet, so they are only a warning. Dead links to images and other files are only reported. Links in frontmatter and code, embeds and `#` anchors are not checked.
+
+When a summary is fixed, entity cards that were never compiled from it are compiled too. Pages written by `--fix` are checked again, and corrected in the same run if they fail a page check.
 
 **Options**:
 | Flag | Description |
 | :--- | :--- |
 | `--fix [targets...]` | Fix problems. Targets are `all` (default), categories, or paths of pages, and can be combined. `yaml` often works without the model. |
 | `--no-pr` | With `--fix`: do not create a branch, commit, push or open a pull request. |
-| `-v, --verbose` | Print assembled LLM prompts to standard output. |
+| `-v, --verbose` | Show each model request with its duration and tokens. `-vv` also prints the full prompts. |
 
 After a fix, only the problems named by the targets are listed, and the exit code counts only their errors, also those `--fix` cannot repair. Other problems of the wiki are counted in one line.
 
-Put the wiki path before `--fix`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff` and `checks`), and never rewrites the text of pages with edits saved by `mm overrides`.
+Put the wiki path and `-v` before `--fix`, because everything up to the next option counts as a target of `--fix`, and `--fix` without a target means `all`. `--fix` skips pages with uncommitted changes (with `--no-pr` only for `cutoff` and `checks`), and never rewrites the text of pages with edits saved by `mm overrides`, except for dead links.
 
 ```bash
 # Report problems
@@ -131,8 +147,14 @@ mm lint
 # Fix all invalid frontmatter
 mm lint --fix yaml
 
+# Repair links and sources, without a model
+mm lint --fix links sources
+
 # Correct pages that fail a page check
 mm lint --fix checks
+
+# Compile a single queued card and show each model request
+mm lint . --no-pr -v --fix "wiki/collections/concepts/Deep Learning.md"
 
 # Fix two categories in another vault without a pull request
 mm lint ./my-vault --no-pr --fix yaml metadata
@@ -198,7 +220,7 @@ Detects manual edits made to compiled markdown pages (e.g. via Obsidian), saves 
 | Flag | Description |
 | :--- | :--- |
 | `--no-pr` | Disable branch/PR creation. |
-| `-v, --verbose` | Print assembled LLM prompts to standard output. |
+| `-v, --verbose` | Show each model request with its duration and tokens. `-vv` also prints the full prompts. |
 
 ```bash
 # Save manual edits and recreate affected documents
@@ -233,7 +255,7 @@ If [event hooks](hooks.md) are configured, watch emits `watch.started` / `watch.
 | `--notebook <name>` / `--notebook-id <id>` | Target notebook (defaults to `notebook` in `config/config.yml`). |
 | `--notebook-url <url>` | Open Notebook API base URL (default: config, `OPEN_NOTEBOOK_URL`, or `http://localhost:5055`). |
 | `--api-key <key>` | Optional Open Notebook API key. |
-| `-v, --verbose` | Print assembled LLM prompts to standard output. |
+| `-v, --verbose` | Show each model request with its duration and tokens. `-vv` also prints the full prompts. |
 
 ```bash
 # Watch the current vault
@@ -604,12 +626,13 @@ models:
 ingestion:
   concurrency: 4                  # Concurrency limit for LLM calls
   inbox_chunk_size: 10            # Process inbox in macro-batches of 10 documents
-  max_summaries_per_entity: 5     # Max summaries merged into a single entity update prompt
-  # max_entity_words: 2500        # Optional: word target for large entity cards; condenses them as sources are added (default: no target)
+  max_summaries_per_entity: 5     # Max summaries per request for an entity card; cards with more new ones are extended in several requests
+  # max_entity_words: 2500        # Optional: word target for large entity cards; longer cards are condensed (default: no target)
+  # min_condensed_share: 0.6      # Share of the requested words a condensed piece needs; shorter answers are asked for again (0 to 1, higher: stricter)
 
 # Page checks in plugins/checks
 checks:
-  max_redos: 1                    # How often the model corrects a page that fails a check (0: never)
+  max_redos: 1                    # How often the model corrects a new page that fails a check (0: never); lint --fix tries at least 3 times
 
 # Settings for generating wiki overviews and charts
 overviews:

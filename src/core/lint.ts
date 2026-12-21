@@ -7,13 +7,17 @@ import { toSafeFilename } from '../utils/fs-utils.js';
 import { parseSchema } from '../utils/schema-parser.js';
 import { Check, Level, loadCheck, runCheck, validateChecks } from './checks.js';
 import { filterCompanionFiles } from './compiler-engine.js';
-import { readSources, splitFrontmatter } from './okf.js';
+import { checkLinks, loadBundleFiles, BundleFiles } from './links.js';
+import { ENGINE_FIELDS, splitFrontmatter } from './okf.js';
 import { isRetryable, loadPendingEntities } from './pending-entities.js';
+import { checkSources, summaryAssets } from './sources.js';
 import { parseYamlMapping } from './yaml-repair.js';
 
 export const LINT_CATEGORIES = {
   yaml: 'Frontmatter is missing or not valid YAML',
   metadata: 'Frontmatter fields are missing',
+  sources: 'Sources are missing or do not exist',
+  links: 'Links lead nowhere',
   checks: 'Page fails a check in plugins/checks',
   cutoff: 'Text looks cut off (a guess)',
   queued: 'Entity card failed to compile',
@@ -29,6 +33,8 @@ export interface LintIssue {
   /** Vault-relative path of the page, of the archived file for `unsummarized`, or of a broken check file. */
   path: string;
   message: string;
+  /** Whether --fix can repair it. Unset: depends on the category. */
+  fixable?: boolean;
 }
 
 export interface WikiPage {
@@ -43,9 +49,6 @@ interface PageSchema {
   requiredLists: string[];
   hasModelFields: boolean;
 }
-
-/** Fields written by the engine, so they say nothing about the metadata from the model. */
-const ENGINE_FIELDS = ['type', 'title', 'generated', 'status', 'sources', 'assets', 'superseded_by'];
 
 /** Same text can be stored composed or decomposed (macOS file names), which matters for umlauts. */
 export const normalizePath = (p: string) => p.replace(/\\/g, '/').normalize('NFC');
@@ -118,18 +121,6 @@ export function cutOffReason(body: string): string | null {
   return null;
 }
 
-/** Archived files a summary was made from, also if its frontmatter is not valid YAML. */
-export function summaryAssets(content: string): string[] {
-  let assets: unknown;
-  try {
-    assets = parseYamlMapping(splitFrontmatter(content).yaml ?? '').assets;
-  } catch {
-    // fall back to the sources
-  }
-  if (Array.isArray(assets) && assets.length > 0) return assets.map(String);
-  return readSources(content).map((s) => `wiki${s.resource}`);
-}
-
 function findUnsummarized(root: string, summaries: string[]): LintIssue[] {
   const covered = new Set(summaries.flatMap(summaryAssets).map(normalizePath));
   const assetsDir = path.join(root, 'wiki', 'assets');
@@ -181,8 +172,30 @@ function lintPage(page: WikiPage, content: string, schema: PageSchema): LintIssu
   return issues;
 }
 
+const listed = (items: string[]) => items.slice(0, 5).join(', ') + (items.length > 5 ? ` and ${items.length - 5} more` : '');
+
+/** Checks where the sources and links of one page lead. */
+function lintReferences(page: WikiPage, content: string, files: BundleFiles): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const add = (category: LintCategory, severity: LintIssue['severity'], message: string, fixable: boolean) =>
+    issues.push({ category, severity, path: page.path, message, fixable });
+  const rel = page.path.slice('wiki/'.length);
+
+  const sources = checkSources(content, rel, files);
+  if (sources?.missing) add('sources', 'warning', 'The page names no sources', sources.fixable.missing);
+  if (sources && sources.dead.length > 0) add('sources', 'error', `Do not exist: ${listed(sources.dead)}`, sources.fixable.dead);
+
+  const links = checkLinks(splitFrontmatter(content).body, rel, files);
+  if (links.broken.length > 0) add('links', 'error', `Files do not exist: ${listed(links.broken)}`, links.fixable.broken);
+  if (links.unresolved.length > 0) {
+    add('links', 'warning', `No page with this name: ${listed(links.unresolved.map((n) => `[[${n}]]`))}`, links.fixable.unresolved);
+  }
+  return issues;
+}
+
 /** Whether `mm lint --fix` can do something about a problem. */
 export function isFixable(issue: LintIssue): boolean {
+  if (issue.fixable !== undefined) return issue.fixable;
   return issue.category !== 'checks' || (issue.severity === 'error' && issue.path.startsWith('wiki/'));
 }
 
@@ -192,11 +205,12 @@ export async function lintVault(root: string): Promise<LintIssue[]> {
   const checks = new Map<string | undefined, Check | null>();
   const schemas = new Map<string | undefined, PageSchema>();
   const summaries: string[] = [];
+  const files = loadBundleFiles(path.join(root, 'wiki'));
   for (const page of listPages(root)) {
     const content = fs.readFileSync(path.join(root, page.path), 'utf8');
     if (!page.collection) summaries.push(content);
     if (!schemas.has(page.collection)) schemas.set(page.collection, loadPageSchema(root, page.collection));
-    issues.push(...lintPage(page, content, schemas.get(page.collection)!));
+    issues.push(...lintPage(page, content, schemas.get(page.collection)!), ...lintReferences(page, content, files));
     // A check that cannot be loaded is already reported above
     if (!checks.has(page.collection)) checks.set(page.collection, await loadCheck(root, page.collection).catch(() => null));
     const check = checks.get(page.collection);

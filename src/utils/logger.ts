@@ -1,12 +1,15 @@
 import { formatWithOptions, styleText } from 'util';
 import { createConsola, LogLevels } from 'consola';
 
-const LABELS: Record<string, { text: string; color: 'cyan' | 'yellow' | 'red' }> = {
-  error: { text: 'ERROR', color: 'red' },
-  fatal: { text: 'ERROR', color: 'red' },
-  warn: { text: 'WARN ', color: 'yellow' },
-};
+const ERROR = { text: 'ERROR', color: 'red' } as const;
 const INFO = { text: 'INFO ', color: 'cyan' } as const;
+const LABELS: Record<string, { text: string; color: 'cyan' | 'yellow' | 'red' | 'gray' }> = {
+  error: ERROR,
+  fatal: ERROR,
+  warn: { text: 'WARN ', color: 'yellow' },
+  debug: { text: 'DEBUG', color: 'gray' },
+  trace: { text: 'TRACE', color: 'gray' },
+};
 
 /** Local time as `YYYY-MM-DD HH:mm:ss`; long runs span several days, so the date is included. */
 export function formatLogTime(date: Date): string {
@@ -15,27 +18,28 @@ export function formatLogTime(date: Date): string {
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-let lastLog = 0;
-/** Time of the last printed log line in ms, or 0. */
-export const lastLogTime = () => lastLog;
+let verbosity = 0;
+/** Sets which log lines are printed: 1 (`-v`) adds `debug`, 2 (`-vv`) also `trace`. */
+export function setVerbosity(level: number): void {
+  verbosity = level;
+}
 
 /**
- * Logger for everything that reports on running work. Prints `<time> <level> [tag] message`,
- * with warnings and errors on stderr. Use `logger.withTag('name')` per area.
+ * Logger for everything that reports on running work. Prints `<time> <level> [tag] message` to stderr.
+ * Use `logger.withTag('name')` per area.
  *
- * Plain `console.log` is only for command results, such as lists and status reports.
+ * Plain `console.log` is only for command results, such as lists and status reports, so that stdout can be piped.
  */
 export const logger = createConsola({
-  // Set explicitly: consola hides info messages by default in test environments
-  level: LogLevels.info,
+  // The reporter filters by verbosity, because tagged loggers do not follow a level that is set later
+  level: LogLevels.trace,
   reporters: [
     {
       log({ type, tag, date, args }) {
-        lastLog = Date.now();
+        if ((type === 'debug' && verbosity < 1) || (type === 'trace' && verbosity < 2)) return;
         const label = LABELS[type] ?? INFO;
-        const isProblem = type in LABELS;
-        const stream = isProblem ? process.stderr : process.stdout;
         // styleText leaves out colors when the stream is not a terminal or NO_COLOR is set
+        const stream = process.stderr;
         const line = [
           styleText('dim', formatLogTime(date), { stream }),
           styleText(label.color, label.text, { stream }),
@@ -43,9 +47,7 @@ export const logger = createConsola({
           formatWithOptions({}, ...args),
         ].join(' ');
         // console.* writes synchronously to terminals and files, so nothing is lost on process.exit()
-        if (type === 'warn') console.warn(line);
-        else if (isProblem) console.error(line);
-        else console.log(line);
+        console.error(line);
       },
     },
   ],

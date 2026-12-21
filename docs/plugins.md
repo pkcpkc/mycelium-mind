@@ -85,6 +85,8 @@ For each extracted entity name:
 
 The prompt instructs the LLM on how to extract details or merge new summaries into compiled profiles.
 
+It is used whenever a card is written: for new cards and small updates. Cards with more new summaries than `ingestion.max_summaries_per_entity`, and cards above the word target, are [extended without it](cli.md#sync-wiki-path-options), so rules for the content of a card that must always hold belong in a [page check](#-page-checks-pluginschecks).
+
 ### 1. Template Variables
 
 Prompts are standard markdown files that utilize the following compiled variables:
@@ -160,10 +162,32 @@ export default check;
 
 | Level | `sync`, `resync` | `mm lint` | `mm lint --fix checks` |
 | :--- | :--- | :--- | :--- |
-| `Level.Redo` | The model corrects the page, once by default (`checks.max_redos`). If the page still fails, it is **saved anyway** and logged. | error | One model call per attempt. The page is only replaced if fewer of these findings are left. |
+| `Level.Redo` | The model corrects the wrong lines in up to 3 attempts each, or the whole page, once by default (`checks.max_redos`). If the page still fails, it is **saved anyway** and logged. | error | The model corrects the wrong lines, or the whole page, in up to 3 attempts. The page is only replaced if it has fewer problems than before. |
 | `Level.Warn` | Logged | warning | Not changed |
 
-To correct a page, the model gets:
+### Naming the wrong texts
+
+If a finding is about certain words, name them in `texts`. The model then gets only the lines that contain them, instead of having the whole page written again:
+
+```ts
+const texts = [...new Set(body.match(/\p{Script=Han}+/gu) ?? [])];
+if (texts.length > 0) {
+  findings.push({ level: Level.Redo, message: `Replace the Chinese words: ${texts.join(', ')}`, texts });
+}
+```
+
+- Each line is corrected in up to 3 attempts. The model gets the title, the heading, the paragraphs before and after the line (in frontmatter the whole field), and matching passages from all sources of the page.
+- An answer is rejected if it changes more than the wrong texts and the words next to them, for example numbers, links or the start of the line. The next attempt is told why, and the log shows it.
+- In vaults with at least 200,000 words of archived text, stray words in the same line may be replaced too, for example English words on a German page. These are words that never occur in the archived files and are not compounds of words that do, and common English words that are rare there.
+- Every wrong text counts as one problem, so corrected lines are kept even if others still fail.
+- Name all wrong texts, exactly as they are on the page, and only the wrong part of a word: `对象` for `Streit对象`. Then `Streit` has to stay. A text that starts or ends with a Latin letter is only found at the start or end of a word.
+- Fields written by mm, such as `title` and `sources`, are not changed.
+
+Findings without `texts`, or with texts that are not on the page, are corrected by writing the whole page again. With `checks.max_redos: 0`, `sync` and `resync` correct neither pages nor lines.
+
+### What the model gets for a whole page
+
+To correct a whole page, the model gets:
 - the page as it is,
 - the messages of its `Level.Redo` findings as a hint, so write what you expect, not only what is wrong,
 - the sources: the original text for a summary, the source summaries for a card. `--fix checks` sends at most the newest `ingestion.max_summaries_per_entity` summaries, because large cards can have hundreds.
@@ -172,7 +196,7 @@ A page that still fails is not queued, so a rule the model cannot meet never cau
 
 ### Good to know
 
-- Checks run after the frontmatter was repaired and before the page is saved. If a card is compiled in several parts, only the last part is checked.
+- Checks run after the frontmatter was repaired and before the page is saved. If a card is compiled in several parts, only the last part is checked. `mm lint --fix` also checks the pages it wrote itself, whatever its targets are, and corrects them in the same run.
 - While a page is generated, links in `body` are `[[wikilinks]]`. Later, links to existing pages are Markdown links (`[Title](../concepts/Title.md)`). `mm lint` sees those, so accept both forms.
 - Pages changed by `mm overrides` are checked, but findings are only logged. `--fix checks` skips pages with saved manual edits.
 - A check that crashes, returns neither `false` nor findings, or takes longer than 5 seconds only logs a warning. It never costs a model call.

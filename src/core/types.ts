@@ -70,6 +70,8 @@ export interface IngestionConfig {
   maxSummariesPerEntity?: number;
   max_entity_words?: number;
   maxEntityWords?: number;
+  min_condensed_share?: number;
+  minCondensedShare?: number;
 }
 
 export interface NotebookModelEntryConfig {

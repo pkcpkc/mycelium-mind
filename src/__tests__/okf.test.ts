@@ -27,6 +27,16 @@ describe('OKF v0.3 helpers', () => {
     expect(toBundlePath('wiki/assets/2026-01-01/a.pdf')).toBe('/assets/2026-01-01/a.pdf');
     expect(toBundlePath('summaries/x.md')).toBe('/summaries/x.md');
     expect(encodeLinkPath('../persons/Andrej Karpathy.md')).toBe('../persons/Andrej%20Karpathy.md');
+    expect(encodeLinkPath('Doc (2).md')).toBe('Doc%20%282%29.md');
+  });
+
+  it('drops sources the model made up and keeps the order of the others', () => {
+    const out = finalizeEntityCard('---\ntitle: X\nsources:\n  - resource: /summaries/Invented.md\n---\n# X', {
+      entityName: 'X',
+      schemaName: 'concepts',
+      sources: ['a', 'b', 'a'].map((n) => ({ resource: `/summaries/${n}.md`, title: n })),
+    });
+    expect(parseFrontmatterFromString(out).sources.map((s: any) => s.resource)).toEqual(['/summaries/a.md', '/summaries/b.md']);
   });
 
   it('finalizes entity card frontmatter: generated, status, sources, unknown keys kept', () => {

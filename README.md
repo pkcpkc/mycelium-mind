@@ -270,7 +270,7 @@ Any overview script in `plugins/overviews/*.js` can programmatically emit its ow
 1. **Local & Offline First**: Designed to run entirely on your local machine using local LLMs (e.g. via oMLX, llama.cpp, Ollama, or LM Studio) through standard OpenAI-compatible API endpoints.
 2. **Multimodal & Audio Ingestion**: Natively processes text, markdown, scanned documents/images (OCR), and voice recordings/podcasts (Speech-to-Text via Whisper), converting unstructured media into structured markdown before entity synthesis.
 3. **Strict Schema Validation & Auto-Injection**: Vault entities are governed by markdown-defined schema specifications. Common system metadata such as `generated`, `status`, `sources` and `tags` are automatically injected into the schema definitions and processed frontmatter at compile-time to reduce LLM prompt size and guarantee schema consistency.
-4. **Isolated LLM Invocations**: To prevent context window overflow, each raw inbox document is processed individually. Entity syntheses are batched and compiled incrementally to scale to large vaults.
+4. **Isolated LLM Invocations**: To prevent context window overflow, each raw inbox document is processed individually. Entity syntheses are batched and compiled incrementally to scale to large vaults: cards with many new sources are extended with short statements instead of being written again.
 5. **Git-Backed Version Control**: The compiler performs local git commits and tags directly inside the directory of each target wiki, ensuring clean revision history local to the vault itself.
 6. **Decoupled Architecture**: Each CLI command operates independently. Folder structures are dynamically inspected, allowing you to easily add new schemas, collections, or custom overview scripts.
 
@@ -378,12 +378,12 @@ This runs the automated multimodal compilation pipeline:
 
 **If something fails**, nothing is lost and no page is saved without its metadata:
 - Invalid YAML frontmatter is repaired in code where possible, otherwise by the model.
-- Files that could not be summarized stay in `inbox/`. Entity cards that could not be compiled are queued, and their old version stays.
-- Run `mm sync` again to continue, even with an empty inbox. Queued cards are retried in up to 3 runs.
+- Files that could not be summarized stay in `inbox/`. Entity cards that could not be compiled are queued with the summaries that are still missing, and keep what they had.
+- Run `mm sync` again to continue, even with an empty inbox. Queued cards are retried until 3 runs in a row made no progress with them.
 
 ### 5. Check and Repair the Wiki (`mm lint`)
 
-`mm lint` finds invalid or incomplete frontmatter, pages that look cut off, entity cards that failed to compile, and archived files without a summary. It also runs your [page checks](docs/plugins.md#-page-checks-pluginschecks). It only reads files and needs no model:
+`mm lint` finds invalid or incomplete frontmatter, pages that look cut off, entity cards that failed to compile, dead links and sources, and archived files without a summary. It also runs your [page checks](docs/plugins.md#-page-checks-pluginschecks). It only reads files and needs no model:
 
 ```bash
 mm lint ./my-first-wiki                          # report problems
@@ -392,7 +392,7 @@ mm lint ./my-first-wiki --fix "wiki/collections/concepts/Deep Learning.md"   # f
 mm lint ./my-first-wiki --fix all                # fix everything that sync does not handle
 ```
 
-Most invalid YAML is fixed without a model; `--fix` uses the model for the rest. Like `sync`, it creates a branch and a pull request unless you add `--no-pr`. See the [CLI reference](docs/cli.md#lint-wiki-path-options) for all categories.
+Links, sources and most invalid YAML are fixed without a model; `--fix` uses the model for the rest. Like `sync`, it creates a branch and a pull request unless you add `--no-pr`. See the [CLI reference](docs/cli.md#lint-wiki-path-options) for all categories.
 
 
 ## 🔎 Search Without a Server (`mm-wiki`)
@@ -573,7 +573,7 @@ For the most efficient and robust workflow, follow these best practices when man
 3. **Browsing & Publishing**: Compile your static wiki site using `mm publish` to deploy anywhere (e.g., GitHub Pages), or use **Obsidian** locally to browse your interactive graph and markdown pages.
 4. **Manual Edits & Overrides**: If you edit your markdown pages manually or via Obsidian, run `mm overrides` (use `--no-pr` to skip branch/PR creation). This updates the frontmatter and concerned collection entities according to your changes, and preserves them to be correctly replayed during any future `mm resync`.
 5. **Regular Checks**: Run `mm lint` after large syncs. It exits with code `1` if there are errors, so it also works in CI.
-6. **Large Entity Cards**: If cards get so long that the model cuts them off, set `ingestion.max_entity_words` (e.g. `2500`) in `config/config.yml` to keep them condensed.
+6. **Large Entity Cards**: If cards get so long that the model cuts them off, set `ingestion.max_entity_words` (e.g. `2500`) in `config/config.yml` to keep them condensed. See [cards with many sources](docs/cli.md#sync-wiki-path-options).
 
 ---
 

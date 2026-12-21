@@ -25,6 +25,12 @@ export interface Finding {
   level: Level;
   /** What is wrong. For `Level.Redo` the model gets this text as a hint, so say what you expect. */
   message: string;
+  /**
+   * The exact wrong texts, e.g. foreign words. The model then corrects only the lines that contain them
+   * instead of the whole page. Name all of them, and only the wrong part of a word ("对象" in "Streit对象").
+   * A text that starts or ends with a Latin letter is only found at the start or end of a word.
+   */
+  texts?: string[];
 }
 
 /** Returns `false` if the page is fine, otherwise its problems. */

@@ -12,10 +12,12 @@ import { trackEngineWrite } from '../utils/git.js';
 import { emitEvent, pageExisted, toVaultPath } from './hooks.js';
 import { parseFrontmatterFromString } from '../utils/fs-utils.js';
 import { CompilerStats, SourceReference, SummaryFrontmatter } from './types.js';
-import { agentActor, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
+import { extendPage } from './page-extension.js';
+import { agentActor, countWords, finalizeEntityCard, okfTimestamp, readSources, splitFrontmatter, toBundlePath, withoutFrontmatterFields } from './okf.js';
 import { parseYamlMapping, repairYamlLocally } from './yaml-repair.js';
-import { checkAndRedo, CheckResult } from './checks.js';
-import { trackWork } from '../utils/heartbeat.js';
+import { CheckResult } from './checks.js';
+import { checkAndCorrect } from './line-fix.js';
+import { DEFAULT_MIN_CONDENSED_SHARE } from '../utils/config.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('compile');
@@ -287,10 +289,15 @@ export async function synthesizeSummary(
   let page = await toPage(await callAgenticModel(messages));
   let checks: CheckResult = { findings: [], redos: 0 };
   if (absoluteWikiRoot) {
-    ({ page, result: checks } = await checkAndRedo({
+    ({ page, result: checks } = await checkAndCorrect({
       root: absoluteWikiRoot,
       path: `wiki/summaries/${toSafeFilename(String(page.frontmatter.title))}`,
       page,
+      sources: combinedInput,
+      withText: (current, text) => {
+        const { yaml, body } = splitFrontmatter(text);
+        return { ...current, text, frontmatter: parseYamlMapping(yaml!) as SummaryFrontmatter, bodyContent: body };
+      },
       redo: async (instruction, current) => toPage(await callAgenticModel([
         ...messages,
         { role: 'assistant', content: current.answer },
@@ -533,7 +540,6 @@ export function deduplicateEntityTasks(
 /** Share of the word target at which a card starts to get the length instruction. */
 const LENGTH_TARGET_THRESHOLD = 0.7;
 
-const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 /**
  * Instruction that keeps a large card below the word target, or '' while it is still small.
@@ -541,7 +547,7 @@ const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
  */
 function lengthInstruction(existingContent: string, maxWords: number, force = false): string {
   if (maxWords <= 0) return '';
-  const words = countWords(splitFrontmatter(existingContent).body);
+  const words = bodyWords(existingContent);
   if (!force && words < maxWords * LENGTH_TARGET_THRESHOLD) return '';
   return `
 
@@ -563,6 +569,23 @@ function condensedTarget(answerWords: number, existingContent: string, maxWords:
   const reached = Math.max(answerWords, countWords(splitFrontmatter(existingContent).body));
   const target = Math.max(300, Math.floor(reached * 0.7));
   return maxWords > 0 ? Math.min(maxWords, target) : target;
+}
+
+/** Below this number of words, a shorter text says nothing about lost content. */
+const MIN_WORDS_TO_KEEP = 200;
+
+/** A longer page is not written again as a whole, also without a word target. */
+const MAX_REWRITE_WORDS = 4000;
+
+const bodyWords = (page: string) => countWords(splitFrontmatter(page).body);
+
+/**
+ * Number of words a card needs at least after it was written again. It may be condensed down to the size at
+ * which the length instruction starts. 0 means no minimum.
+ */
+function minimumWords(existing: number, maxWords: number): number {
+  if (existing < MIN_WORDS_TO_KEEP) return 0;
+  return Math.floor(0.9 * (maxWords > 0 ? Math.min(existing, maxWords * LENGTH_TARGET_THRESHOLD) : existing));
 }
 
 /** Schema of a collection with the placeholders of one card filled in. */
@@ -600,10 +623,13 @@ export interface CompileCardOptions {
   maxSummariesPerBatch?: number;
   /** Word target for large cards; 0 or unset means no target. */
   maxEntityWords?: number;
+  /** See IngestionSettings. */
+  minCondensedShare?: number;
   /** Absolute paths of the summaries `summaryContent` came from, recorded as OKF `sources`. */
   sourcePaths?: string[];
   template: SchemaTemplateInfo;
-  verbose?: boolean;
+  /** Requests sent at the same time for a card with many sources. */
+  concurrency?: number;
 }
 
 export interface CompiledCard {
@@ -617,12 +643,8 @@ export interface CompiledCard {
 /**
  * Compiles or updates a collection entity card via LLM.
  */
-export function compileEntityCard(options: CompileCardOptions): Promise<CompiledCard> {
-  return trackWork(`${options.schemaName}/${options.entityName}`, (setStep) => compileCard(options, setStep));
-}
-
-async function compileCard(options: CompileCardOptions, setStep: (step: string) => void): Promise<CompiledCard> {
-  const { absoluteWikiRoot, schemaName, entityName, summaryContent, sources, maxSummariesPerBatch = 5, maxEntityWords = 0, template, verbose } = options;
+export async function compileEntityCard(options: CompileCardOptions): Promise<CompiledCard> {
+  const { absoluteWikiRoot, schemaName, entityName, summaryContent, sources, maxSummariesPerBatch = 5, maxEntityWords = 0, minCondensedShare = DEFAULT_MIN_CONDENSED_SHARE, template, concurrency = 1 } = options;
   const wikiDir = path.join(absoluteWikiRoot, 'wiki');
   const collectionFolder = path.join(wikiDir, 'collections', schemaName);
   fs.mkdirSync(collectionFolder, { recursive: true });
@@ -646,7 +668,7 @@ async function compileCard(options: CompileCardOptions, setStep: (step: string) 
   let checks: CheckResult | undefined;
 
   for (const [batchIdx, batch] of sourceBatches.entries()) {
-    if (sourceBatches.length > 1) setStep(`part ${batchIdx + 1}/${sourceBatches.length}`);
+    const partStartTime = Date.now();
     let existingContent = '';
     if (fs.existsSync(entityPath)) {
       existingContent = fs.readFileSync(entityPath, 'utf8');
@@ -678,56 +700,126 @@ async function compileCard(options: CompileCardOptions, setStep: (step: string) 
       .replace(/\$TIMESTAMP/g, timestamp)
       .replace(/\$EXISTING_CONTENT/g, existingForPrompt || '(empty)')
       .replace(/\$SUMMARY_CONTENT/g, formattedSummaryContent);
-    const prompt = basePrompt + lengthInstruction(existingContent, maxEntityWords);
-
-    if (verbose) {
-      log.info(`Prompt for ${entityName} (${schemaName}):\n${prompt}\n${'='.repeat(50)}`);
-    }
+    const existingWords = bodyWords(existingContent);
+    const condense = lengthInstruction(existingContent, maxEntityWords);
+    const keep = minimumWords(existingWords, maxEntityWords) > 0
+      ? `\n\nThe existing content has about ${existingWords} words. Keep its statements and references, and add the new information. The page must not get shorter.\n`
+      : '';
+    const prompt = basePrompt + (condense || keep);
 
     const systemInstructions = `You are an expert knowledge extraction agent specialized in compiling and updating ${schemaName} entity cards.
 Adhere strictly to the schema specification, link normalization rules, and target markdown structure.`;
 
     const label = `${schemaName}/${entityName}`;
-    let messages: Message[] = [];
+    let messages: Message[] = [{ role: 'system', content: systemInstructions }, { role: 'user', content: prompt }];
     const ask = (content: string, options?: { retryTruncated: boolean }) => {
       messages = [{ role: 'system', content: systemInstructions }, { role: 'user', content }];
       return callAgenticModel(messages, options);
     };
-    const batchSourcePaths = batch.length > 0 ? batch.map(s => s.summaryPath) : (options.sourcePaths || []);
-    const sourceRefs: SourceReference[] = batchSourcePaths.map(p => ({
-      resource: toBundlePath(path.relative(wikiDir, p)),
-      title: path.basename(p, '.md'),
-    }));
-    const toCard = async (response: string) => {
-      const answer = await ensureValidFrontmatter(cleanMarkdownResponse(response), { label, instructions: evaluatedSchema });
+    /** Paths of the sources that are part of the card after this step. */
+    const mergedPaths = batch.length > 0 ? batch.map((s) => s.summaryPath) : (options.sourcePaths || []);
+    const withSources = (answer: string) => {
+      const refs: SourceReference[] = mergedPaths.map((p) => ({
+        resource: toBundlePath(path.relative(wikiDir, p)),
+        title: path.basename(p, '.md'),
+      }));
       const text = finalizeEntityCard(answer, {
         entityName,
         schemaName,
-        sources: [...readSources(existingContent), ...sourceRefs],
+        sources: [...readSources(existingContent), ...refs],
         at: timestamp,
       });
       return { answer, text };
     };
+    const toCard = async (response: string) =>
+      withSources(await ensureValidFrontmatter(cleanMarkdownResponse(response), { label, instructions: evaluatedSchema }));
 
-    try {
+    /** Sources not merged into the saved card yet. */
+    let remaining = sourceBatches.slice(batchIdx).flat();
+    let failure = '';
+    let finished = batchIdx === sourceBatches.length - 1;
+    const save = (text: string) => {
+      fs.writeFileSync(entityPath, text, 'utf8');
+      trackEngineWrite(entityPath);
+    };
+
+    /** Keeps the page and adds statements from all remaining sources to it, so that no content can get lost. */
+    const extend = async () => {
+      finished = true;
+      const queue = remaining;
+      const items = queue.length > 0
+        ? queue.map((s) => ({ title: s.summaryTitle, content: forPrompt(s.summaryContent) }))
+        : [{ title: entityName, content: formattedSummaryContent }];
+      if (queue.length > 0) mergedPaths.length = 0;
+      const result = await extendPage(
+        await ensureValidFrontmatter(existingForPrompt, { label, instructions: evaluatedSchema }),
+        items,
+        {
+          subject: entityName,
+          batchSize: Math.max(1, maxSummariesPerBatch),
+          concurrency,
+          maxWords: maxEntityWords,
+          minCondensedShare,
+          ask: async (content) => cleanMarkdownResponse(
+            await callAgenticModel([{ role: 'system', content: systemInstructions }, { role: 'user', content }], { retryTruncated: false })
+          ),
+          isFatal: isNonRecoverableError,
+          onAdded: (page, added) => {
+            const sources = added.map((i) => queue[i]).filter(Boolean);
+            mergedPaths.push(...sources.map((s) => s.summaryPath));
+            remaining = remaining.filter((s) => !sources.includes(s));
+            save(withSources(page).text);
+          },
+          log: {
+            info: (message) => log.info(`${entityName}: ${message}`),
+            warn: (message) => log.warn(`${entityName}: ${message}`),
+            debug: (message) => log.debug(`${entityName}: ${message}`),
+          },
+        }
+      );
+      remaining = result.missing.map((i) => queue[i]).filter(Boolean);
+      failure = result.reason;
+      if (result.missing.length === items.length) throw new Error(failure);
+      return withSources(result.page);
+    };
+
+    /** Lets the model write the page again with the new sources merged in. */
+    const rewrite = async () => {
       let rawResponse: string;
+      let wordLimit = maxEntityWords;
       try {
         rawResponse = await ask(prompt, { retryTruncated: false });
       } catch (e: any) {
         if (!e.truncated) throw e;
         // The same prompt would most likely be cut off again
         const target = condensedTarget(e.words ?? 0, existingContent, maxEntityWords);
+        wordLimit = target;
         log.warn(`The answer for ${label} was cut off at the output token limit. Trying again with a limit of ${target} words...`);
         rawResponse = await ask(basePrompt + lengthInstruction(existingContent, target, true));
       }
-      let card = await toCard(rawResponse);
+      const card = await toCard(rawResponse);
+      const minimum = minimumWords(existingWords, wordLimit);
+      if (bodyWords(card.text) < minimum) {
+        const got = bodyWords(card.text);
+        log.info(`${label} got shorter (${existingWords} -> ${got} words), keeping the existing page and adding only statements from the new sources...`);
+        return extend();
+      }
+      return card;
+    };
+
+    try {
+      // Every rewrite of a page can lose content, so with several parts or a long page it is only extended
+      const isLong = remaining.length > batch.length || existingWords > (maxEntityWords || MAX_REWRITE_WORDS);
+      let card = await (isLong && existingWords >= MIN_WORDS_TO_KEEP ? extend() : rewrite());
       // Earlier parts are input for the next one, so only the finished card is checked
-      if (batchIdx === sourceBatches.length - 1) {
-        ({ page: card, result: checks } = await checkAndRedo({
+      if (finished) {
+        ({ page: card, result: checks } = await checkAndCorrect({
           root: absoluteWikiRoot,
           collection: schemaName,
           path: `wiki/collections/${schemaName}/${entityFilename}`,
           page: card,
+          sources: formattedSummaryContent,
+          withText: (current, text) => ({ ...current, text }),
           redo: async (instruction, current) => toCard(await callAgenticModel([
             ...messages,
             { role: 'assistant', content: current.answer },
@@ -737,12 +829,17 @@ Adhere strictly to the schema specification, link normalization rules, and targe
       }
       finalCompiledText = card.text;
     } catch (e: any) {
-      // Earlier batches are already merged into the card; only the rest needs a retry
-      e.remainingSources = sourceBatches.slice(batchIdx).flat();
+      // What is already merged into the card does not need a retry, but the next run has to finish the card
+      e.remainingSources = remaining.length > 0 ? remaining : batch;
       throw e;
     }
-    fs.writeFileSync(entityPath, finalCompiledText, 'utf8');
-    trackEngineWrite(entityPath);
+    save(finalCompiledText);
+    if (failure) throw Object.assign(new Error(failure), { remainingSources: remaining });
+    if (finished) break;
+    log.info(
+      `${label} part ${batchIdx + 1}/${sourceBatches.length} done in ${elapsed(partStartTime)} ` +
+        `(${existingWords} -> ${bodyWords(finalCompiledText)} words)`
+    );
   }
 
   return { entityPath, compiledText: finalCompiledText, created, batches: sourceBatches.length, checks };
@@ -777,11 +874,12 @@ export interface BatchCompileEntitiesOptions {
   concurrency: number;
   maxSummariesPerBatch: number;
   maxEntityWords?: number;
+  /** See IngestionSettings. */
+  minCondensedShare?: number;
   absoluteWikiRoot: string;
   stats: CompilerStats;
   commitPrefix?: string;
   queuedGitCommit: (filePath: string, message: string) => Promise<void>;
-  verbose?: boolean;
   /** Put in front of progress lines, since card counts only cover this batch (e.g. `[chunk 2/10] `). */
   progressPrefix?: string;
 }
@@ -831,11 +929,11 @@ export async function compileGroupedEntityTasks(
     concurrency,
     maxSummariesPerBatch,
     maxEntityWords,
+    minCondensedShare,
     absoluteWikiRoot,
     stats,
     commitPrefix = 'Updated',
     queuedGitCommit,
-    verbose,
     progressPrefix = ''
   } = options;
 
@@ -871,8 +969,9 @@ export async function compileGroupedEntityTasks(
         sources,
         maxSummariesPerBatch,
         maxEntityWords,
+        minCondensedShare,
         template,
-        verbose,
+        concurrency,
       });
       const { entityPath } = result;
       unfinished.delete(groupedTask);

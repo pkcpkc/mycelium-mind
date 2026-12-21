@@ -204,7 +204,7 @@ Every command starts with `run.started` and ends with exactly one of `run.comple
 | `entity.failed` | `collection`, `name`, `error`. Sent each time a card fails; the card is queued and retried, so `entity.created` / `entity.updated` may follow |
 | `inbox.consumed` | `files[]`: inbox files removed after their chunk compiled |
 
-`checks` is the result of the [page check](plugins.md#-page-checks-pluginschecks): `findings` lists the problems of the saved page (`{level, message}`, where `level` is `redo` or `warn`), and `redos` is how often the model corrected it. If no check ran it is `{findings: [], redos: 0}`.
+`checks` is the result of the [page check](plugins.md#-page-checks-pluginschecks): `findings` lists the problems of the saved page (`{level, message}` and optionally `texts`, where `level` is `redo` or `warn`), and `redos` is how often the model was asked to correct it or one of its lines. If no check ran it is `{findings: [], redos: 0}`.
 
 - `extractor` is one of `text`, `ocr`, `pdf-ocr`, `stt`, `placeholder`. `asset.archived` is only emitted by `sync`; resync reuses archived assets.
 - `entities` maps each collection to the entity names the summary references, e.g. `{"persons": ["Ada Lovelace"]}`.

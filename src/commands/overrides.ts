@@ -25,10 +25,10 @@ import {
   emitEntityEvent
 } from '../core/compiler-engine.js';
 import { addPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
+import { readOrigin, sourceEdits, SourceEdits, withOrigin } from '../core/sources.js';
 import { SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, toVaultPath, RunHandle } from '../core/hooks.js';
 import { checkAndWarn } from '../core/checks.js';
-import { trackWork } from '../utils/heartbeat.js';
 import { logger } from '../utils/logger.js';
 
 const log = logger.withTag('overrides');
@@ -60,10 +60,10 @@ export async function applyDiffWithLLM(originalContent: string, diff: string, fi
   const systemPrompt = `You are a precision text-rewriting agent. Your task is to take an original markdown document and logically apply a git diff to it.\nEnsure you return the full updated markdown document. Do not include any explanation or markdown code block wraps.`;
   const userPrompt = `Here is the original markdown document:\n<<<<ORIGINAL_DOCUMENT>>>>\n${originalContent}\n<<<<END_ORIGINAL_DOCUMENT>>>>\n\nHere is the git diff containing the edits:\n<<<<GIT_DIFF>>>>\n${diff}\n<<<<END_GIT_DIFF>>>>\n\nPlease logically apply the changes from the git diff to the original markdown document and return the complete updated document.`;
   const response = cleanMarkdownResponse(
-    await trackWork(file, () => callAgenticModel([
+    await callAgenticModel([
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
-    ]))
+    ])
   );
   // Pages such as index.md have no frontmatter
   if (!originalContent.startsWith('---') && !response.startsWith('---')) return response;
@@ -77,8 +77,7 @@ export async function updateCollectionEntitiesForFile(
   absolutePath: string,
   file: string,
   newFm: SummaryFrontmatter | Record<string, unknown>,
-  summaryContent: string,
-  verbose?: boolean
+  summaryContent: string
 ): Promise<AffectedEntity[]> {
   const affected: AffectedEntity[] = [];
   const schemasDir = path.join(absolutePath, 'plugins', 'collections');
@@ -87,7 +86,7 @@ export async function updateCollectionEntitiesForFile(
   const activeSchemas = fs.readdirSync(schemasDir).filter(f => fs.statSync(path.join(schemasDir, f)).isDirectory());
   const schemaTemplates = loadCollectionSchemaTemplates(absolutePath, activeSchemas);
   const targetPath = path.join(absolutePath, file);
-  const { maxEntityWords } = loadIngestionSettings(absolutePath);
+  const { maxEntityWords, minCondensedShare } = loadIngestionSettings(absolutePath);
 
   const summaryItem = { summaryPath: targetPath, frontmatter: newFm };
   const tasks = extractEntityTasksForSummary(summaryItem, activeSchemas, schemaTemplates);
@@ -107,8 +106,8 @@ export async function updateCollectionEntitiesForFile(
         summaryContent,
         sourcePaths: [targetPath],
         maxEntityWords,
+        minCondensedShare,
         template,
-        verbose,
       });
       gitCommit(result.entityPath, `Updated ${schemaName} entity card: ${entityName}`);
       emitEntityEvent({ schemaName, entityName, result, sourceSummaries: [targetPath], durationMs: Date.now() - startTime });
@@ -190,7 +189,7 @@ async function runOverrides(
   }
 
   // 2. Build list of overrides
-  const overridesList: { file: string; diff: string }[] = [];
+  const overridesList: { file: string; diff: string; sources?: SourceEdits }[] = [];
   const timestamp = getFormattedDateTime();
   const overridesDir = path.join(absolutePath, 'wiki', 'assets', 'overrides', timestamp);
   const snapshotPath = toVaultPath(path.join(overridesDir, 'overrides.json'));
@@ -218,9 +217,12 @@ async function runOverrides(
 
     // 3. Re-create the edited document using the LLM with logical-apply prompt
     log.info(`Re-creating manually edited document via LLM: ${file}`);
+    // The model must not drop or invent sources, but the user may have edited them
+    const originalOrigin = readOrigin(originalContent);
+    const editedOrigin = editedContent === null ? null : readOrigin(editedContent);
     let recreatedContent = '';
     try {
-      recreatedContent = await applyDiffWithLLM(originalContent, fileDiff, file);
+      recreatedContent = withOrigin(await applyDiffWithLLM(originalContent, fileDiff, file), editedOrigin ?? originalOrigin);
     } catch (e: any) {
       log.error(`LLM logical-apply failed for ${file}:`, e.message);
       skipped(file, 'llm_failed');
@@ -242,6 +244,7 @@ async function runOverrides(
     overridesList.push({
       file,
       diff: fileDiff,
+      sources: sourceEdits(originalOrigin, editedOrigin),
     });
 
     // 3.1 Check if frontmatter is changed and update concerned collection entities
@@ -252,7 +255,7 @@ async function runOverrides(
     let affectedEntities: AffectedEntity[] = [];
     if (isFmChanged) {
       log.info(`Frontmatter changed for ${file}. Updating concerned collection entities...`);
-      affectedEntities = await updateCollectionEntitiesForFile(absolutePath, file, newFm, recreatedContent, options?.verbose);
+      affectedEntities = await updateCollectionEntitiesForFile(absolutePath, file, newFm, recreatedContent);
     }
 
     gitCommit(fullFilePath, `Recreated manual override for ${path.basename(file)}`);

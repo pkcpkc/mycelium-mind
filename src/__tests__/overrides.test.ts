@@ -183,7 +183,7 @@ Pioneering AI engineer.
       fs.writeFileSync(summaryFile, '# Andrej Karpathy\nsecond edit\n', 'utf8');
       return '---\ntype: Summary\n---\n# Andrej Karpathy\nLLM result\n';
     });
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const events = captureEvents();
     await overridesWiki(wikiPath);
@@ -194,6 +194,22 @@ Pioneering AI engineer.
     // Skipped attempts must not be recorded for replay
     expect(fs.existsSync(path.join(wikiPath, 'wiki', 'assets', 'overrides'))).toBe(false);
     warnSpy.mockRestore();
+  });
+
+  it('keeps the sources of the edited page, also if the model drops them', async () => {
+    await initWiki(wikiPath, { includeDefaults: true });
+    const summaryFile = path.join(wikiPath, 'wiki', 'summaries', 'Andrej Karpathy.md');
+    fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
+    const sources = [{ resource: '/assets/20260101-000000/processed/a.pdf', title: 'a.pdf' }];
+    const assets = ['wiki/assets/20260101-000000/processed/a.pdf'];
+    fs.writeFileSync(summaryFile, `---\n${YAML.stringify({ type: 'Summary', title: 'Andrej Karpathy', sources, assets })}---\n# Edited\n`);
+
+    await overridesWiki(wikiPath);
+
+    expect(YAML.parse(fs.readFileSync(summaryFile, 'utf8').split('---')[1])).toMatchObject({ title: 'Andrej Karpathy Edited', sources, assets });
+    const overridesDir = path.join(wikiPath, 'wiki', 'assets', 'overrides');
+    const [saved] = JSON.parse(fs.readFileSync(path.join(overridesDir, fs.readdirSync(overridesDir)[0], 'overrides.json'), 'utf8'));
+    expect(saved.sources).toEqual({ added: sources, removed: [] });
   });
 
   it('should not write an overrides snapshot when re-creation fails', async () => {
@@ -250,7 +266,7 @@ Pioneering AI engineer.
     mockDiffOutput = '';
     mockStatusOutput = 'wiki/summaries/Untracked_File.md\0';
 
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await overridesWiki(wikiPath);
 

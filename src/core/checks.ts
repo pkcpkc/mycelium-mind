@@ -29,7 +29,40 @@ export interface CheckResult {
   redos: number;
 }
 
-export const countRedo = (findings: Finding[]) => findings.filter((f) => f.level === Level.Redo).length;
+const isRedo = (finding: Finding) => finding.level === Level.Redo;
+
+/** Wrong texts named by the findings the model has to correct. */
+export const redoTexts = (findings: Finding[]) => [...new Set(findings.filter(isRedo).flatMap((f) => f.texts ?? []))];
+
+/** Finds the given texts, the longest first. Latin words are not found inside other Latin words. Null without texts. */
+export function textsPattern(texts: string[]): RegExp | null {
+  const latin = '\\p{Script=Latin}';
+  const parts = texts
+    .filter((t) => t.trim())
+    .sort((a, b) => b.length - a.length)
+    .map((t) => {
+      const start = /^\p{Script=Latin}/u.test(t) ? `(?<!${latin})` : '';
+      const end = /\p{Script=Latin}$/u.test(t) ? `(?!${latin})` : '';
+      return `${start}${t.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}${end}`;
+    });
+  return parts.length > 0 ? new RegExp(parts.join('|'), 'gu') : null;
+}
+
+function countTexts(text: string, texts: string[]): number {
+  const pattern = textsPattern(texts);
+  return pattern ? text.split('\n').reduce((sum, line) => sum + (line.match(pattern)?.length ?? 0), 0) : 0;
+}
+
+/** `Level.Redo` findings that cannot be corrected line by line, because they name no text that is on the page. */
+export const pageFindings = (text: string, findings: Finding[]) =>
+  findings.filter((f) => isRedo(f) && countTexts(text, f.texts ?? []) === 0);
+
+/** How much is wrong with a page: every wrong text counts, so that a partial correction is an improvement. */
+export const countProblems = (text: string, findings: Finding[]) =>
+  pageFindings(text, findings).length + countTexts(text, redoTexts(findings));
+
+/** An answer of the model that cannot be used. Asking again can help, unlike after a failed request. */
+export class RejectedAnswerError extends Error {}
 
 const checksDir = (root: string) => path.join(root, 'plugins', 'checks');
 
@@ -104,6 +137,9 @@ function toFindings(result: unknown): Finding[] {
     if (!Object.values(Level).includes(finding?.level) || typeof finding.message !== 'string') {
       throw new Error('It must return false or findings with a level (Level.Redo or Level.Warn) and a message');
     }
+    if (finding.texts !== undefined && !(Array.isArray(finding.texts) && finding.texts.every((t: unknown) => typeof t === 'string'))) {
+      throw new Error('The `texts` of a finding must be a list of strings');
+    }
   }
   return list;
 }
@@ -136,17 +172,18 @@ export async function runCheck(check: Check, page: { path: string; collection?: 
 }
 
 /** Hint for the model what to correct. It is sent together with the page and its sources. */
-export function redoInstruction(findings: Finding[]): string {
-  return `The page does not pass these checks:
-${findings.filter((f) => f.level === Level.Redo).map((f) => `- ${f.message}`).join('\n')}
+export function redoInstruction(findings: Finding[], rejected?: string): string {
+  return `${rejected ? `Your previous answer was rejected: ${rejected}.\n\n` : ''}The page does not pass these checks:
+${findings.filter(isRedo).map((f) => `- ${f.message}`).join('\n')}
 
 Fix these problems and return the complete page again, with frontmatter and in the same format.
 Take facts only from the sources you were given. Keep everything else as it is and do not shorten the page.`;
 }
 
 /**
- * Checks a generated page and asks the model to correct it while there are `redo` findings, at most
- * `maxRedos` times. Returns the best version: a page that still fails is kept and reported by `mm lint`.
+ * Checks a page and asks the model to write it again while there are `redo` findings that need the whole page, at
+ * most `maxRedos` times. Findings that name wrong texts are left to `checkAndCorrect`.
+ * Returns the best version: a page that still fails is kept and reported by `mm lint`.
  */
 export async function checkAndRedo<T extends { text: string }>(options: {
   root: string;
@@ -172,28 +209,31 @@ export async function checkAndRedo<T extends { text: string }>(options: {
   const maxRedos = options.maxRedos ?? loadMaxRedos(root);
   let findings = await run(page.text);
   let redos = 0;
-  while (countRedo(findings) > 0 && redos < maxRedos) {
+  let rejected: string | undefined;
+  while (pageFindings(page.text, findings).length > 0 && redos < maxRedos) {
     redos++;
-    const reasons = findings.filter((f) => f.level === Level.Redo).map((f) => f.message).join('; ');
+    const reasons = findings.filter(isRedo).map((f) => f.message).join('; ');
     log.info(`${options.path} failed its check, asking the model to correct it (${redos}/${maxRedos}): ${reasons}`);
     try {
-      const next = await options.redo(redoInstruction(findings), page);
+      const next = await options.redo(redoInstruction(findings, rejected), page);
       const nextFindings = await run(next.text);
-      if (countRedo(nextFindings) <= countRedo(findings)) {
+      rejected = undefined;
+      if (countProblems(next.text, nextFindings) <= countProblems(page.text, findings)) {
         page = next;
         findings = nextFindings;
       }
     } catch (e: any) {
       if (isNonRecoverableError(e)) throw e;
       log.warn(`${options.path} could not be corrected: ${e.message}`);
-      break;
+      if (!(e instanceof RejectedAnswerError)) break;
+      rejected = e.message;
     }
   }
-  logFindings(options.path, findings);
   return { page, result: { findings, redos } };
 }
 
-function logFindings(pagePath: string, findings: Finding[]): void {
+/** Logs what is still wrong with a page. */
+export function logFindings(pagePath: string, findings: Finding[]): void {
   for (const { level, message } of findings) {
     log.warn(`${pagePath}: ${message}${level === Level.Redo ? ' (still fails; `mm lint` reports it)' : ''}`);
   }

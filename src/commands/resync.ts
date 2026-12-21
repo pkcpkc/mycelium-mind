@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  toSafeFilename,
   parseFrontmatterFromString
 } from '../utils/fs-utils.js';
 import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitDiscardBranch, gitKeepProgress } from '../utils/git.js';
@@ -25,10 +24,10 @@ import {
   emitSummaryEvent
 } from '../core/compiler-engine.js';
 import { addPendingEntities, loadPendingEntities, retryPendingEntities, savePendingEntities, toPendingFailures } from '../core/pending-entities.js';
+import { applySourceEdits, readOrigin, SourceEdits, summaryPagePath, withOrigin } from '../core/sources.js';
 import { CompilerStats, SummaryFrontmatter } from '../core/types.js';
 import { withRun, emitEvent, pageExisted, setRunBaseline, toVaultPath, RunHandle } from '../core/hooks.js';
 import { checkAndWarn } from '../core/checks.js';
-import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('resync');
@@ -93,7 +92,7 @@ async function runResync(
   await preflightModelCheck();
 
   const wikiDir = path.join(absolutePath, 'wiki');
-  const { concurrency, maxSummariesPerEntity, maxEntityWords } = loadIngestionSettings(absolutePath);
+  const { concurrency, maxSummariesPerEntity, maxEntityWords, minCondensedShare } = loadIngestionSettings(absolutePath);
   const { queuedGitCommit, awaitGitCommits } = createGitCommitQueue();
 
   const assetsDirParent = path.join(wikiDir, 'assets');
@@ -321,8 +320,7 @@ async function runResync(
               absolutePath
             );
 
-            const summaryFilename = toSafeFilename(frontmatter.title);
-            const summaryPath = path.join(summariesDir, summaryFilename);
+            const summaryPath = summaryPagePath(summariesDir, frontmatter.title, extracted.referencedAssets);
             const existed = pageExisted(summaryPath);
             fs.writeFileSync(summaryPath, fullMarkdown, 'utf8');
             await queuedGitCommit(summaryPath, `Added summary for ${frontmatter.title}`);
@@ -354,7 +352,7 @@ async function runResync(
           currentSummaries.push(summaryItem);
         }
       };
-      await asyncPool(concurrency, filesToProcess, (file) => trackWork(file, () => summarizeFile(file)));
+      await asyncPool(concurrency, filesToProcess, summarizeFile);
 
       // Extract, deduplicate, and compile entity pages for this ingestion event with bounded concurrency
       if (currentSummaries.length > 0) {
@@ -366,12 +364,12 @@ async function runResync(
           concurrency,
           maxSummariesPerBatch: maxSummariesPerEntity,
           maxEntityWords,
+          minCondensedShare,
           absoluteWikiRoot: absolutePath,
           stats,
           commitPrefix: 'Resynced',
           progressPrefix: `[${event.timestamp}] `,
           queuedGitCommit,
-          verbose: options?.verbose,
         });
         if (fatalError) throw fatalError;
         addPendingEntities(absolutePath, toPendingFailures(failures));
@@ -381,7 +379,7 @@ async function runResync(
       const overridesJsonPath = path.join(event.dirPath, 'overrides.json');
       if (!fs.existsSync(overridesJsonPath)) continue;
 
-      let overridesList: { file: string; diff: string }[] = [];
+      let overridesList: { file: string; diff: string; sources?: SourceEdits }[] = [];
       try {
         overridesList = JSON.parse(fs.readFileSync(overridesJsonPath, 'utf8'));
       } catch (err: any) {
@@ -396,7 +394,10 @@ async function runResync(
         log.info(`Re-applying override to ${override.file} via LLM`);
         let recreatedContent = '';
         try {
-          recreatedContent = await applyDiffWithLLM(originalContent, override.diff, override.file);
+          recreatedContent = withOrigin(
+            await applyDiffWithLLM(originalContent, override.diff, override.file),
+            applySourceEdits(readOrigin(originalContent), override.sources)
+          );
           fs.writeFileSync(fullFilePath, recreatedContent, 'utf8');
           await checkAndWarn(absolutePath, override.file, recreatedContent);
           await queuedGitCommit(fullFilePath, `Re-applied override for ${path.basename(override.file)}`);
@@ -408,7 +409,7 @@ async function runResync(
           let affectedEntities: Awaited<ReturnType<typeof updateCollectionEntitiesForFile>> = [];
           if (isFmChanged) {
             log.info(`Frontmatter changed for ${override.file} during override replay. Updating concerned collection entities...`);
-            affectedEntities = await updateCollectionEntitiesForFile(absolutePath, override.file, newFm, recreatedContent, options?.verbose);
+            affectedEntities = await updateCollectionEntitiesForFile(absolutePath, override.file, newFm, recreatedContent);
           }
           emitEvent('override.applied', {
             path: override.file,
@@ -442,9 +443,9 @@ async function runResync(
     concurrency,
     maxSummariesPerBatch: maxSummariesPerEntity,
     maxEntityWords,
+    minCondensedShare,
     stats,
     queuedGitCommit,
-    verbose: options?.verbose,
   });
   await awaitGitCommits();
 

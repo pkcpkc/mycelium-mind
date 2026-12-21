@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatLogTime, logger } from '../utils/logger.js';
+import { formatLogTime, logger, setVerbosity } from '../utils/logger.js';
 
 describe('logger', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -8,9 +8,8 @@ describe('logger', () => {
     expect(formatLogTime(new Date(2026, 0, 2, 3, 4, 5))).toBe('2026-01-02 03:04:05');
   });
 
-  it('prints time, level, tag and message, with problems on stderr', () => {
+  it('prints time, level, tag and message to stderr', () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const log = logger.withTag('sync');
 
@@ -18,9 +17,29 @@ describe('logger', () => {
     log.warn('careful');
     log.error('Failed:', 'boom');
 
-    const time = String.raw`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d `;
-    expect(out.mock.calls).toEqual([[expect.stringMatching(new RegExp(`${time}INFO  \\[sync\\] 100%d done$`))]]);
-    expect(warn.mock.calls).toEqual([[expect.stringMatching(new RegExp(`${time}WARN  \\[sync\\] careful$`))]]);
-    expect(err.mock.calls).toEqual([[expect.stringMatching(new RegExp(`${time}ERROR \\[sync\\] Failed: boom$`))]]);
+    const line = (text: string) => [expect.stringMatching(new RegExp(String.raw`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ${text}$`))];
+    expect(err.mock.calls).toEqual([
+      line('INFO  \\[sync\\] 100%d done'), line('WARN  \\[sync\\] careful'), line('ERROR \\[sync\\] Failed: boom'),
+    ]);
+    expect(out).not.toHaveBeenCalled();
+  });
+
+  it('prints debug and trace lines depending on the verbosity', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = logger.withTag('model');
+    const printed = (level: number) => {
+      err.mockClear();
+      setVerbosity(level);
+      log.debug('request');
+      log.trace('prompt');
+      return err.mock.calls.map(([line]) => String(line).replace(/^\S+ \S+ /, ''));
+    };
+    try {
+      expect(printed(0)).toEqual([]);
+      expect(printed(1)).toEqual(['DEBUG [model] request']);
+      expect(printed(2)).toEqual(['DEBUG [model] request', 'TRACE [model] prompt']);
+    } finally {
+      setVerbosity(0);
+    }
   });
 });

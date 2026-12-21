@@ -8,16 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- While the model is busy and nothing else is logged for 30 seconds, a `Still working on ...` line lists the running files and cards with their duration.
+- Model answers that take longer than 2 minutes are logged with the model, server and number of tokens, and cards written in several parts log the sources added, the page length and each condensed piece.
 - Page checks: `plugins/checks/<collection>.ts` (or `.js`) and `plugins/checks/summaries.ts` check generated pages with your own rules. A check returns `false` if the page is fine, otherwise findings. With `Level.Redo` the model corrects the page using the message and the original sources, at most `checks.max_redos` times (default 1); with `Level.Warn` the problem is only reported. A page that still fails is saved and reported. See [docs/plugins.md](docs/plugins.md#-page-checks-pluginschecks).
-- `mm lint` runs the page checks as category `checks`, and `--fix checks` corrects failing pages. `mm check-plugins` reports check files that cannot be used.
+- `mm lint` runs the page checks as category `checks`, and `--fix checks` corrects failing pages in up to 3 attempts. `mm check-plugins` reports check files that cannot be used.
+- Findings of page checks can name the wrong `texts`. `sync`, `resync` and `mm lint --fix` then correct only the lines that contain them, reject answers that change anything else except stray words that the archived files do not use, and keep every line that could be corrected. Other findings are still corrected by writing the whole page again.
+- `mm lint --fix` checks the pages it wrote again, including newly compiled cards, and corrects them in the same run.
 - `summary.*` and `entity.*` hook events have a `checks` field.
+- `mm lint` reports missing or dead `sources` (category `sources`) and dead links (category `links`). `--fix` repairs them without a model where the right page is clear.
 
 ### Changed
+- `-v` shows each model request with its duration and tokens. The full prompts, which `-v` printed before, are shown with `-vv`.
+- All log lines go to stderr. Only results, such as lists and reports, are printed to stdout.
+- When an entity card gets more than 10% shorter while new sources are added, that answer is discarded. The page is kept, and statements extracted from the new sources are added to it. A card that lost content is never saved.
+- Cards with more new sources than fit into one request are extended with statements extracted in parallel instead of being written again for every part. They are condensed only if they are longer than `ingestion.max_entity_words` afterwards. `ingestion.min_condensed_share` (default 0.6) sets how short a condensed piece may get before it is rejected. Points are sorted by topic before condensing, and pieces with numbers that were not in the page are rejected.
 - Node.js `>=22.18.0` is required, because page checks written in TypeScript run without a build step.
 - More invalid YAML frontmatter is fixed without a model call: missing spaces after a list dash or key, text with colons or quotes over several lines, values that start with Markdown, and wrong indentation in block scalars.
 - `mm lint --fix` lists only the problems named by its targets, and its exit code counts only their errors. Other problems of the wiki are counted in one line.
+- A queued card is only given up after three runs in a row that merged none of its summaries, and stopping a run keeps the error that queued the card.
 - `mm lint` shows cards that the next `sync` compiles as a hint instead of errors, and `--fix all` leaves them to `sync`. `--fix queued` still compiles them.
+
+### Fixed
+- `mm overrides` and the replay of overrides in `resync` keep the `sources` and `assets` of a page. The model could drop them before. Manual edits of `sources` are saved and replayed.
+- Sources made up by the model are no longer added to entity cards.
+- A summary no longer replaces the summary of another file with the same title.
+- Links to pages with parentheses in their name work on the published site.
 
 ## [0.9.0] - 2026-12-20
 

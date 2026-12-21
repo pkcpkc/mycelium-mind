@@ -474,7 +474,7 @@ describe('Unified Wiki Compiler CLI Tests', () => {
     const docPath = path.join(wikiPath, 'inbox', 'Andrej Karpathy.md');
     fs.writeFileSync(docPath, '# Andrej Karpathy\nI like deep learning and co-founded OpenAI.', 'utf8');
 
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     // Run sync
     await syncWiki(wikiPath);

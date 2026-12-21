@@ -68,6 +68,7 @@ describe('mm lint', () => {
       `cutoff warning ${CARD}`,
       `metadata error ${CARD}`,
       'queued error wiki/collections/persons/Ada.md',
+      `sources warning ${CARD}`,
       'unsummarized error wiki/assets/20260102-000000/processed/lost.md',
       `yaml error ${SUMMARY}`,
     ]);
@@ -110,7 +111,7 @@ describe('mm lint', () => {
   });
 
   it('fixes only the selected category or page', async () => {
-    const broken = '---\ntype: Concept\ntitle: T\n---\n# T\nText.';
+    const broken = '---\ntype: Concept\ntitle: T\nsources:\n  - resource: /summaries/Doc.md\n    title: Doc\n---\n# T\nText.';
     put('wiki/collections/concepts/A.md', broken);
     put('wiki/collections/concepts/B.md', broken);
     addPendingEntities(vault, [{ schemaName: 'persons', entityName: 'Ada', summaryPaths: [path.join(vault, SUMMARY)], error: 'boom', attempts: 3 }]);
@@ -160,6 +161,58 @@ describe('mm lint', () => {
     expect(await fix('all')).toBe(1);
     expect(read(SUMMARY)).toBe(broken);
     expect(callAgenticModel).toHaveBeenCalledTimes(3);
+  });
+
+  it('repairs links without a model and keeps links to topics without a page', async () => {
+    put('wiki/collections/persons/Ada Lovelace.md', goodCard.replaceAll('Deep Learning', 'Ada Lovelace').replace('Concept', 'Person'));
+    const links = (...lines: string[]) => goodCard.replace('Text.', lines.join('\n'));
+    put(CARD, links(
+      '[Ada](../concepts/ada-lovelace.md#Life) and [[Ada_Lovelace|she]] in [Doc](Doc.md), [[Deep Learnings]].',
+      '[Gone](Gone.md), [gone study](../../summaries/Study.md), [[New Topic]].',
+      '`[x](no.md)` [web](https://example.com/a.md) [top](#top) ![img](no.png)',
+      '| [cell](Cell.md) |'
+    ));
+    expect(await found()).toEqual([`links error ${CARD}`, `links warning ${CARD}`]);
+    await fix('links');
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    expect(preflightModelCheck).not.toHaveBeenCalled();
+    expect(read(CARD)).toBe(links(
+      '[Ada](../persons/Ada%20Lovelace.md#Life) and [she](../persons/Ada%20Lovelace.md) in [Doc](../../summaries/Doc.md), [Deep Learnings](Deep%20Learning.md).',
+      '[[Gone]], [[summaries/Study|gone study]], [[New Topic]].',
+      '`[x](no.md)` [web](https://example.com/a.md) [top](#top) ![img](no.png)',
+      '| [[Cell\\|cell]] |'
+    ));
+    // The image is still missing, and the new wikilinks have no page yet
+    expect(await found()).toEqual([`links error ${CARD}`, `links warning ${CARD}`]);
+    const after = read(CARD);
+    await fix('links');
+    expect(read(CARD)).toBe(after);
+  });
+
+  it('does not guess between pages or turn a source link into a topic link', async () => {
+    put('wiki/collections/persons/Mercury.md', goodCard.replaceAll('Deep Learning', 'Mercury'));
+    put('wiki/collections/times/Mercury.md', goodCard.replaceAll('Deep Learning', 'Mercury'));
+    const text = goodCard.replace('Text.', '[a](Mercury.md) [b](../../summaries/Deep%20Learning.md) [[mercury]]');
+    put(CARD, text);
+    await fix('links');
+    expect(read(CARD)).toBe(text.replace('[a](Mercury.md)', '[[Mercury|a]]').replace('[b](../../summaries/Deep%20Learning.md)', '[[summaries/Deep Learning|b]]'));
+  });
+
+  it('accepts links with parentheses', async () => {
+    put('wiki/summaries/Doc (2).md', goodSummary);
+    put(CARD, goodCard.replace('Text.', '[a](../../summaries/Doc%20(2).md) [b](../../summaries/Doc%20%282%29.md) [c](</summaries/Doc (2).md>)'));
+    expect(await lintVault(vault)).toEqual([]);
+  });
+
+  it('restores and corrects sources without a model, but keeps unknown ones', async () => {
+    put(SUMMARY, goodSummary.replace(/sources:[^]*?assets:/, 'assets:'));
+    put(CARD, goodCard.replace('/summaries/Doc.md', '/summaries/doc.md\n    title: doc\n  - resource: /summaries/Lost.md'));
+    expect(await found()).toEqual([`sources warning ${SUMMARY}`, `sources error ${CARD}`]);
+    expect(await fix('sources')).toBe(1);
+    expect(callAgenticModel).not.toHaveBeenCalled();
+    expect(parseFrontmatterFromString(read(SUMMARY)).sources).toEqual([{ resource: '/assets/20260101-000000/processed/doc.md', title: 'doc.md' }]);
+    expect(parseFrontmatterFromString(read(CARD)).sources.map((s: any) => s.resource)).toEqual(['/summaries/Doc.md', '/summaries/Lost.md']);
+    expect(await found()).toEqual([`sources error ${CARD}`]);
   });
 
   it('rejects unknown targets', () => {

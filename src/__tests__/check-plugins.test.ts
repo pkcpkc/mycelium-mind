@@ -12,8 +12,6 @@ describe('check-plugins command tests', () => {
   const pluginPath = path.join(TEST_ROOT, 'test-plugin');
   let exitSpy: any;
   let errorSpy: any;
-  let warnSpy: any;
-  let logSpy: any;
 
   beforeEach(() => {
     fs.mkdirSync(TEST_ROOT, { recursive: true });
@@ -21,8 +19,6 @@ describe('check-plugins command tests', () => {
       throw new Error('process.exit called');
     });
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -59,7 +55,7 @@ test_key: string # String | Optional | Valid
 
     await checkPlugins(pluginPath);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
   });
 
   it('should pass if only prompt.md is present and valid', async () => {
@@ -77,7 +73,7 @@ Prompt with $SCHEMA, $VALUE, $TIMESTAMP, $EXISTING_CONTENT, $SUMMARY_CONTENT
 
     await checkPlugins(pluginPath);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
   });
 
   it('should exit with 1 if prompt.md frontmatter fields has invalid types', async () => {
@@ -190,8 +186,8 @@ test_key: string # String | Optional | Valid
 
     await checkPlugins(pluginPath);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('does not use the following placeholders'));
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('does not use the following placeholders'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
   });
 
   it('should warn when placeholders appear only in the prompt frontmatter, not the body', async () => {
@@ -207,7 +203,7 @@ Prompt body without any placeholders
 
     await checkPlugins(pluginPath);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("Critical placeholder '$VALUE' is missing"));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("Critical placeholder '$VALUE' is missing"));
   });
 
   it('should successfully pass verification with no warnings when all placeholders and metadata are correct', async () => {
@@ -230,7 +226,7 @@ test_key: string # String | Optional | Valid
 
     await checkPlugins(pluginPath);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(warnSpy).not.toHaveBeenCalled();
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('WARN'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('completed successfully'));
   });
 });

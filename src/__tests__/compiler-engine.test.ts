@@ -16,7 +16,8 @@ import {
 } from '../core/compiler-engine.js';
 import { loadIngestionSettings } from '../utils/config.js';
 import { extractArchivedAsset } from '../core/asset-extractor.js';
-import { callAgenticModel } from '../utils/openai-api.js';
+import { callAgenticModel, isNonRecoverableError } from '../utils/openai-api.js';
+import { splitFrontmatter } from '../core/okf.js';
 
 vi.mock('../utils/openai-api.js', () => ({
   callAgenticModel: vi.fn(),
@@ -108,11 +109,12 @@ tags:
     expect(defaultSettings.inboxChunkSize).toBe(10);
     expect(defaultSettings.maxSummariesPerEntity).toBe(5);
     expect(defaultSettings.maxEntityWords).toBe(0);
+    expect(defaultSettings.minCondensedShare).toBe(0.6);
 
     // 2. Custom values from config.yml
     fs.writeFileSync(
       path.join(configDir, 'config.yml'),
-      'ingestion:\n  concurrency: 6\n  inbox_chunk_size: 15\n  max_summaries_per_entity: 8\n  max_entity_words: 2500\n',
+      'ingestion:\n  concurrency: 6\n  inbox_chunk_size: 15\n  max_summaries_per_entity: 8\n  max_entity_words: 2500\n  min_condensed_share: 0.75\n',
       'utf8'
     );
     const customSettings = loadIngestionSettings(tempDir);
@@ -120,6 +122,9 @@ tags:
     expect(customSettings.inboxChunkSize).toBe(15);
     expect(customSettings.maxSummariesPerEntity).toBe(8);
     expect(customSettings.maxEntityWords).toBe(2500);
+    expect(customSettings.minCondensedShare).toBe(0.75);
+    fs.writeFileSync(path.join(configDir, 'config.yml'), 'ingestion:\n  min_condensed_share: 60\n', 'utf8');
+    expect(loadIngestionSettings(tempDir).minCondensedShare).toBe(0.6);
 
     // 3. parallelPromptExecution: false overrides concurrency to 1
     fs.writeFileSync(
@@ -355,6 +360,165 @@ describe('compileEntityCard', () => {
     expect(prompts()[0]).not.toContain('Length Limit');
     expect(prompts()[1]).toContain('below 700 words');
     expect(vi.mocked(callAgenticModel).mock.calls[0][1]).toEqual({ retryTruncated: false });
+  });
+
+  describe('cards that lose content', () => {
+    const page = (words: number) => `---\ntype: Concept\n---\n${'word '.repeat(words)}`;
+    const answers = (...words: number[]) => {
+      vi.mocked(callAgenticModel).mockReset();
+      for (const n of words) vi.mocked(callAgenticModel).mockResolvedValueOnce(page(n));
+    };
+    const words = () => fs.readFileSync(cardPath(), 'utf8').match(/word/g)!.length;
+
+    /** Answers every request for statements with one per source, except for the named ones. */
+    const statements = (prompt: string, section: string, without: string[] = []) =>
+      [...prompt.matchAll(/^### Source (\d+): (\S+)/gm)]
+        .filter(([, , name]) => !without.includes(name))
+        .map(([, n, name]) => `${n} | ${section} | A new statement from source ${name}.`)
+        .join('\n');
+    const respond = (reply: (prompt: string) => string) =>
+      vi.mocked(callAgenticModel).mockReset().mockImplementation(async (messages) => reply(messages.at(-1)!.content));
+    const names = ['a', 'b', 'c', 'd', 'e'];
+
+    it('keeps the page and adds only statements from the new source', async () => {
+      writeCard(`${page(1000)}\n\n## Rulings\n\n1. Old ruling\n\n## Meaning\n\nOld meaning`);
+      respond((prompt) => (prompt.startsWith('Extract') ? statements(prompt, 'Rulings') : page(600)));
+      await compile(['a']);
+      expect(prompts()).toHaveLength(2);
+      expect(prompts()[0]).toContain('must not get shorter');
+      expect(prompts()[1]).toContain('Text of a');
+      expect(words()).toBe(1000);
+      expect(fs.readFileSync(cardPath(), 'utf8')).toContain(
+        '## Rulings\n\n1. Old ruling\n\n- A new statement from source a.\n\n## Meaning\n\nOld meaning'
+      );
+      expect(resources()).toEqual(['/summaries/a.md']);
+    });
+
+    it('extends a page in parallel requests, and asks again only for sources without a statement', async () => {
+      writeCard(`${page(300)}\n\n## Rulings\n\n- Old`);
+      let first = true;
+      respond((prompt) => {
+        const without = first && prompt.includes('Text of b') ? ['b'] : [];
+        if (without.length > 0) first = false;
+        return statements(prompt, '**Rulings**', without);
+      });
+      await compile(names, { maxSummariesPerBatch: 2, concurrency: 3 });
+      expect(prompts()).toHaveLength(4);
+      expect(prompts().filter((p) => p.includes('Text of b'))[1]).not.toContain('Text of a');
+      const text = fs.readFileSync(cardPath(), 'utf8');
+      for (const name of names) expect(text).toContain(`\n- A new statement from source ${name}.`);
+      expect(resources().sort()).toEqual(names.map((n) => `/summaries/${n}.md`));
+    });
+
+    it('keeps only sources without a usable statement queued', async () => {
+      writeCard(`${page(300)}\n\n## Rulings\n\n- Old`);
+      respond((prompt) => statements(prompt, 'Rulings', ['c']) || 'NOTHING NEW');
+      await expect(compile(names, { maxSummariesPerBatch: 2 })).rejects.toMatchObject({
+        message: 'The model gave no statements for 1 source(s)', remainingSources: [{ summaryTitle: 'c' }],
+      });
+      expect(resources()).toHaveLength(4);
+      expect(resources()).not.toContain('/summaries/c.md');
+    });
+
+    it('saves what is finished when the run ends', async () => {
+      writeCard(`${page(300)}\n\n## Rulings\n\n- Old`);
+      vi.mocked(isNonRecoverableError).mockReturnValue(true);
+      try {
+        respond((prompt) => {
+          if (prompt.includes('Text of b')) throw new Error('Stopped by user');
+          return statements(prompt, 'Rulings');
+        });
+        await expect(compile(['a', 'b', 'c'])).rejects.toMatchObject({ remainingSources: [{ summaryTitle: 'b' }, { summaryTitle: 'c' }] });
+      } finally {
+        vi.mocked(isNonRecoverableError).mockReturnValue(false);
+      }
+      expect(resources()).toEqual(['/summaries/a.md']);
+    });
+
+    it('condenses a page above the word target in pieces, and keeps pieces that lose content', async () => {
+      const list = (name: string) => Array.from({ length: 200 }, (_, i) => `${i + 1}. ${`${name} `.repeat(9)}`).join('\n');
+      writeCard(`---\ntype: Concept\n---\n## One\n\n${list('one')}\n\n## Two\n\n${list('two')}`);
+      respond((prompt) => {
+        if (prompt.startsWith('Extract')) return statements(prompt, 'One');
+        const items = prompt.match(/^\d+\. .*$/gm)!;
+        if (prompt.includes('section "Two"')) return 'too short';
+        return items.slice(0, Math.ceil(items.length / 2)).map((l, i) => l.replace(/^\d+/, String(i + 1))).join('\n');
+      });
+      await compile(['a', 'b'], { maxEntityWords: 2400, concurrency: 4 });
+      const { body } = splitFrontmatter(fs.readFileSync(cardPath(), 'utf8'));
+      const [, one, two] = body.split(/^## .*$/m);
+      expect(prompts().filter((p) => p.includes('section "One"')).length).toBeGreaterThan(1);
+      const numbers = [...one.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+      expect(numbers).toEqual(numbers.map((_, i) => i + 1));
+      expect(numbers.length).toBeLessThan(110);
+      expect(two.trim()).toBe(list('two').trim());
+    });
+
+    it.each([
+      ['condenses points on the same topic together', 'Red: 1, 3, 5, 7\n**Blue**: 2, 4, 6, 8', ['red', 'blue']],
+      ['keeps the order if too many points have no topic', 'Red: 1, 3\nBlue: 2', ['red blue']],
+      ['keeps the order without a usable answer', 'Sure, here you go', ['red blue']],
+    ])('%s', async (_, answer, expected) => {
+      const points = ['red', 'blue', 'red', 'blue', 'red', 'blue', 'red', 'blue'];
+      writeCard(`---\ntype: Concept\n---\n## One\n\nIntro text.\n\n${points.map((p, i) => `${i + 1}. ${`${p} `.repeat(300)}`).join('\n')}`);
+      const pieces: string[] = [];
+      respond((prompt) => {
+        if (prompt.startsWith('Extract')) return statements(prompt, 'One');
+        if (prompt.startsWith('Sort')) return answer;
+        pieces.push(['red', 'blue'].filter((p) => prompt.includes(`${p} ${p}`)).join(' '));
+        return 'short '.repeat(Number(/with about (\d+) words/.exec(prompt)![1]));
+      });
+      await compile(['a'], { maxEntityWords: 1800, concurrency: 1 });
+      expect(pieces.slice(0, expected.length)).toEqual(expected);
+      expect(prompts().filter((p) => p.startsWith('Sort'))).toHaveLength(answer.includes('5') ? 1 : 2);
+    });
+
+    it('rejects condensed pieces with case numbers that are not in the page', async () => {
+      writeCard(`---\ntype: Concept\n---\n## One\n\n${'one '.repeat(1000)}(VI ZR 12/20, 14/20, 25.05.2020)`);
+      const answers = ['(XI ZR 235/01)', '(VIa ZR 12/20)', '(VI ZR 12/20, VI ZR 14/20, 2020-05-25, [§ 27](../norms/%C2%A7%2027.md))'];
+      respond((prompt) => {
+        if (prompt.startsWith('Extract')) return statements(prompt, 'One');
+        return `${'one '.repeat(Number(/with about (\d+) words/.exec(prompt)![1]))}${answers.shift()}`;
+      });
+      await compile(['a'], { maxEntityWords: 900 });
+      const card = fs.readFileSync(cardPath(), 'utf8');
+      expect(card).toContain('2020-05-25');
+      expect(card).not.toMatch(/235\/01|VIa ZR/);
+      expect(answers).toEqual([]);
+    });
+
+    it.each([[0.6, 1], [0.8, 3]])('rejects condensed pieces below the configured share %s', async (minCondensedShare, requests) => {
+      writeCard(`---\ntype: Concept\n---\n## One\n\n${'one '.repeat(1000)}`);
+      respond((prompt) => {
+        if (prompt.startsWith('Extract')) return statements(prompt, 'One');
+        return 'one '.repeat(Math.round(Number(/with about (\d+) words/.exec(prompt)![1]) * 0.7));
+      });
+      await compile(['a', 'b'], { maxEntityWords: 900, minCondensedShare });
+      expect(prompts().filter((p) => p.startsWith('Condense'))).toHaveLength(requests);
+    });
+
+    it.each([
+      ['fails', () => vi.mocked(callAgenticModel).mockRejectedValueOnce(new Error('timed out')), 'timed out'],
+      ['is not usable', () => vi.mocked(callAgenticModel).mockResolvedValue('Sure, here you go'), 'no statements for 1 source'],
+    ])('leaves the card unchanged and its sources queued if the second answer %s', async (_, second, error) => {
+      writeCard(page(1000));
+      answers(600);
+      second();
+      await expect(compile(['a'])).rejects.toMatchObject({
+        message: expect.stringContaining(error), remainingSources: [{ summaryTitle: 'a' }],
+      });
+      expect(fs.readFileSync(cardPath(), 'utf8')).toBe(page(1000));
+    });
+
+    it('allows condensing near the word target, and small cards', async () => {
+      writeCard(page(2400));
+      answers(1600);
+      await compile(['a'], { maxEntityWords: 2500 });
+      writeCard(page(150));
+      answers(50);
+      await compile(['a']);
+      expect(words()).toBe(50);
+    });
   });
 
   it('asks for a shorter text only when a card gets near the word target', async () => {

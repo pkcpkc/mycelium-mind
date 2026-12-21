@@ -20,7 +20,7 @@ export interface PendingEntity {
   /** Vault-relative summary paths. */
   summaries: string[];
   error: string;
-  /** Number of runs whose retry failed. Missing means none. */
+  /** Number of runs in a row whose retry failed without merging any summary. Missing means none. */
   attempts?: number;
 }
 
@@ -119,9 +119,9 @@ export async function retryPendingEntities(options: {
   concurrency: number;
   maxSummariesPerBatch: number;
   maxEntityWords?: number;
+  minCondensedShare?: number;
   stats: CompilerStats;
   queuedGitCommit: (filePath: string, message: string) => Promise<void>;
-  verbose?: boolean;
   /** Keys (see pendingKey) of the only cards to retry, also if they failed too often before. */
   only?: Set<string>;
 }): Promise<void> {
@@ -131,7 +131,7 @@ export async function retryPendingEntities(options: {
 
   const kept: PendingEntity[] = [];
   const tasks: GroupedEntityTask[] = [];
-  const attempts = new Map<string, number>();
+  const before = new Map<string, { attempts: number; sources: number; error: string }>();
   const givenUp: PendingEntity[] = [];
   for (const entry of queued) {
     const label = `${entry.name} (${entry.collection})`;
@@ -166,7 +166,11 @@ export async function retryPendingEntities(options: {
       log.warn(`Dropping pending card ${label}: its source summaries no longer exist.`);
       continue;
     }
-    attempts.set(pendingKey(entry.collection, entry.name), entry.attempts ?? 0);
+    before.set(pendingKey(entry.collection, entry.name), {
+      attempts: entry.attempts ?? 0,
+      sources: sources.length,
+      error: entry.error,
+    });
     tasks.push({ schemaName: entry.collection, entityName: entry.name, sources });
   }
 
@@ -192,9 +196,11 @@ export async function retryPendingEntities(options: {
   addPendingEntities(
     absoluteWikiRoot,
     toPendingFailures(failures).map((f) => {
-      const before = attempts.get(pendingKey(f.schemaName, f.entityName)) ?? 0;
+      const previous = before.get(pendingKey(f.schemaName, f.entityName))!;
+      // Large cards can need several runs, so only runs without any progress count
+      const attempts = f.summaryPaths.length < previous.sources ? 0 : previous.attempts;
       // A stopped run or an unusable endpoint says nothing about the card
-      return { ...f, attempts: fatalError ? before : before + 1 };
+      return fatalError ? { ...f, attempts, error: previous.error } : { ...f, attempts: attempts + 1 };
     })
   );
   if (fatalError) throw fatalError;

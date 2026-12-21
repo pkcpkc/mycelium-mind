@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  toSafeFilename,
   getFormattedDateTime
 } from '../utils/fs-utils.js';
 import { gitCreatePR, gitCreateBranch, gitCommitTracked, clearEngineWrites, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitKeepProgress, trackEngineWrite } from '../utils/git.js';
@@ -22,12 +21,12 @@ import {
 } from '../core/compiler-engine.js';
 import { withRun, emitEvent, pageExisted, toVaultPath, RunHandle } from '../core/hooks.js';
 import { addPendingEntities, isRetryable, loadPendingEntities, retryPendingEntities, toPendingFailures } from '../core/pending-entities.js';
+import { summaryPagePath } from '../core/sources.js';
 import { CompilerStats, ExtractedAssetContent, SummaryFrontmatter } from '../core/types.js';
 import { asyncPool } from '../utils/async-pool.js';
 import { loadIngestionSettings } from '../utils/config.js';
 import { throwIfStopped, withStopSignals } from '../utils/run-stop.js';
 import { isNonRecoverableError, preflightModelCheck } from '../utils/openai-api.js';
-import { trackWork } from '../utils/heartbeat.js';
 import { elapsed, logger } from '../utils/logger.js';
 
 const log = logger.withTag('sync');
@@ -99,7 +98,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   run.setStage('preflight');
   await preflightModelCheck();
 
-  const { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords } = loadIngestionSettings(absolutePath);
+  const { concurrency, inboxChunkSize, maxSummariesPerEntity, maxEntityWords, minCondensedShare } = loadIngestionSettings(absolutePath);
   const { queuedGitCommit, awaitGitCommits } = createGitCommitQueue();
 
   const wikiDir = path.join(absolutePath, 'wiki');
@@ -208,8 +207,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           absolutePath
         );
 
-        const summaryFilename = toSafeFilename(frontmatter.title);
-        const summaryPath = path.join(wikiDir, 'summaries', summaryFilename);
+        const summaryPath = summaryPagePath(path.join(wikiDir, 'summaries'), frontmatter.title, extracted.referencedAssets);
         const existed = pageExisted(summaryPath);
         fs.writeFileSync(summaryPath, fullMarkdown, 'utf8');
         trackEngineWrite(summaryPath);
@@ -250,7 +248,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
       }
     };
     try {
-      await asyncPool(concurrency, chunkFiles, (file) => trackWork(file, () => summarizeFile(file)));
+      await asyncPool(concurrency, chunkFiles, summarizeFile);
     } catch (e: any) {
       fatalError = e;
     }
@@ -270,11 +268,11 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
           concurrency,
           maxSummariesPerBatch: maxSummariesPerEntity,
           maxEntityWords,
+          minCondensedShare,
           absoluteWikiRoot: absolutePath,
           stats,
           commitPrefix: 'Updated',
           queuedGitCommit,
-          verbose: options?.verbose,
           progressPrefix: chunkPrefix,
         }));
       }
@@ -314,9 +312,9 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     concurrency,
     maxSummariesPerBatch: maxSummariesPerEntity,
     maxEntityWords,
+    minCondensedShare,
     stats,
     queuedGitCommit,
-    verbose: options?.verbose,
   });
   await awaitGitCommits();
 

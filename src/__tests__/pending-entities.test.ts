@@ -6,8 +6,8 @@ import { initWiki } from '../commands/init.js';
 import { syncWiki } from '../commands/sync.js';
 import { resyncWiki } from '../commands/resync.js';
 import { compileEntityCard } from '../core/compiler-engine.js';
-import { loadPendingEntities, pendingEntitiesPath } from '../core/pending-entities.js';
-import { callAgenticModel } from '../utils/openai-api.js';
+import { loadPendingEntities, pendingEntitiesPath, retryPendingEntities, savePendingEntities } from '../core/pending-entities.js';
+import { callAgenticModel, isNonRecoverableError } from '../utils/openai-api.js';
 
 vi.mock('child_process', () => ({ execSync: vi.fn(() => Buffer.from('')) }));
 vi.mock('../utils/openai-api.js', () => ({
@@ -88,16 +88,55 @@ describe('pending entity cards', () => {
     expect(loadPendingEntities(vault)).toEqual([]);
   });
 
+  describe('with a card of several parts', () => {
+    const retry = () => retryPendingEntities({
+      absoluteWikiRoot: vault, concurrency: 1, maxSummariesPerBatch: 1, queuedGitCommit: async () => {},
+      schemaTemplates: { concepts: { promptTemplate: '$VALUE', schemaProperties: '' } },
+      stats: {
+        summariesSuccess: 0, summariesFailed: 0, entitiesSuccess: { concepts: 0 }, entitiesFailed: { concepts: 0 },
+        overviewsSuccess: 0, overviewsFailed: 0, indexesSuccess: 0, indexesFailed: 0,
+      },
+    });
+    const summaries = ['wiki/summaries/a.md', 'wiki/summaries/b.md'];
+    beforeEach(() => {
+      for (const s of summaries) fs.writeFileSync(path.join(vault, s), '# Doc');
+      savePendingEntities(vault, [{ collection: 'concepts', name: 'X', summaries, error: 'Request timed out.', attempts: 2 }]);
+    });
+
+    it('starts counting failed runs again when a part was merged', async () => {
+      vi.mocked(callAgenticModel).mockResolvedValueOnce('---\ntype: Concept\n---\n# X').mockRejectedValueOnce(new Error('boom'));
+      await retry();
+      expect(loadPendingEntities(vault)).toEqual([
+        { collection: 'concepts', name: 'X', summaries: [summaries[1]], error: 'boom', attempts: 1 },
+      ]);
+    });
+
+    it('keeps the count and the error when the run is stopped', async () => {
+      vi.mocked(callAgenticModel).mockRejectedValueOnce(new Error('Stopped by user'));
+      vi.mocked(isNonRecoverableError).mockReturnValue(true);
+      try {
+        await expect(retry()).rejects.toThrow('Stopped by user');
+      } finally {
+        vi.mocked(isNonRecoverableError).mockReturnValue(false);
+      }
+      expect(loadPendingEntities(vault)).toEqual([
+        { collection: 'concepts', name: 'X', summaries, error: 'Request timed out.', attempts: 2 },
+      ]);
+    });
+  });
+
   it('reports only the sources that were not merged yet', async () => {
     const sources = ['a', 'b', 'c'].map((n) => ({ summaryTitle: n, summaryPath: `/${n}.md`, summaryContent: n }));
     vi.mocked(callAgenticModel)
       .mockResolvedValueOnce('---\ntype: Concept\n---\n# X')
       .mockRejectedValueOnce(new Error('boom'));
+    const info = vi.spyOn(console, 'error');
     await expect(
       compileEntityCard({
         absoluteWikiRoot: vault, schemaName: 'concepts', entityName: 'X', sources, maxSummariesPerBatch: 1,
         template: { promptTemplate: '$VALUE', schemaProperties: '' },
       })
     ).rejects.toMatchObject({ remainingSources: [sources[1], sources[2]] });
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/concepts\/X part 1\/3 done in .*s \(0 -> \d+ words\)/));
   });
 });
